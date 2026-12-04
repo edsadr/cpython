@@ -31,6 +31,7 @@
 #include "pycore_interpframe.h"   // _PyFrame_GetFunction()
 #include "pycore_jit.h"           // _PyJIT_AddressInJitCode()
 #include "pycore_lock.h"          // PyEvent_WaitTimed()
+#include "pycore_nsolid.h"        // _PyNSolid_GetMarks()
 #include "pycore_object.h"        // _PyObject_IsFreed()
 #include "pycore_optimizer.h"     // _Py_Executor_DependsOn
 #include "pycore_pathconfig.h"    // _PyPathConfig_ClearGlobal()
@@ -3275,6 +3276,32 @@ static PyTypeObject SelfInterruptingContextManager_Type = {
 };
 
 
+static PyObject *
+nsolid_is_enabled(PyObject *self, PyObject *Py_UNUSED(args))
+{
+    return PyBool_FromLong(_PyNSolid_IsEnabled());
+}
+
+static PyObject *
+nsolid_get_marks(PyObject *self, PyObject *Py_UNUSED(args))
+{
+    PyTime_t marks[_PyNSolid_MARK_COUNT];
+    _PyNSolid_GetMarks(marks);
+    PyObject *result = PyTuple_New(_PyNSolid_MARK_COUNT);
+    if (result == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < _PyNSolid_MARK_COUNT; i++) {
+        PyObject *mark = PyLong_FromInt64(marks[i]);
+        if (mark == NULL) {
+            Py_DECREF(result);
+            return NULL;
+        }
+        PyTuple_SET_ITEM(result, i, mark);
+    }
+    return result;
+}
+
 static PyMethodDef module_functions[] = {
     {"get_configs", get_configs, METH_NOARGS},
     {"get_eval_frame_stats", get_eval_frame_stats, METH_NOARGS, NULL},
@@ -3403,6 +3430,8 @@ static PyMethodDef module_functions[] = {
     {"test_interp_guard_countdown", test_interp_guard_countdown, METH_NOARGS},
     {"test_interp_view_countdown", test_interp_view_countdown, METH_NOARGS},
     {"test_thread_state_ensure_from_view_interp_switch", test_thread_state_ensure_from_view_interp_switch, METH_NOARGS},
+    {"nsolid_is_enabled", nsolid_is_enabled, METH_NOARGS},
+    {"nsolid_get_marks", nsolid_get_marks, METH_NOARGS},
     {NULL, NULL} /* sentinel */
 };
 

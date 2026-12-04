@@ -18,10 +18,12 @@ extern "C" {
    environment says. Until the agent installs its callbacks, a hook stores a
    value or does nothing: the interpreter behaves as upstream's. */
 
-/* The start-up phases, in order. */
+/* The start-up phases, in order. The earliest is the runtime's: before it,
+   the monotonic clock isn't initialized on macOS and Windows. The agent
+   reads when the process started from the operating system. */
 typedef enum {
-    _PyNSolid_MARK_PROCESS_START = 0,   // pymain_init(): Py_Main() began
-    _PyNSolid_MARK_RUNTIME_INIT,        // _PyRuntime_Initialize(), first call
+    _PyNSolid_MARK_RUNTIME_INIT = 0,    // _PyRuntime_Initialize() returned
+    _PyNSolid_MARK_CORE_INIT,           // builtins and sys exist
     _PyNSolid_MARK_SITE_START,          // the site module's import began
     _PyNSolid_MARK_SITE_END,            // and ended
     _PyNSolid_MARK_INIT_DONE,           // the main interpreter is initialized
@@ -47,8 +49,12 @@ typedef struct {
 // Stores when a start-up phase began, by the monotonic clock: the first
 // time only, so re-initializing an embedded interpreter keeps the process's.
 extern void _PyNSolid_SetMark(_PyNSolid_Mark mark);
-// Reads -X nsolid and the environment: whether the agent is enabled.
-extern PyStatus _PyNSolid_InitEarly(const PyConfig *config);
+// Reads -X nsolid and the environment, and if the agent is enabled, starts
+// it: imports _nsolid and calls _nsolid._start(). Called for the main
+// interpreter before the site module is imported, so the agent sees the
+// application's imports. An agent that fails to start is reported on
+// stderr, and the application runs without it.
+extern PyStatus _PyNSolid_Init(const PyConfig *config);
 // The code the process exits with; the latest one wins.
 extern void _PyNSolid_SetExitCode(int exit_code);
 // Calls the agent's finalize callback, once, then forgets the callbacks.
@@ -71,8 +77,8 @@ _PyNSolid_GilStatsEnabled(void)
 
 PyAPI_FUNC(int) _PyNSolid_IsEnabled(void);
 // Copies the marks: monotonic nanoseconds, as time.monotonic_ns() reads
-// them, and 0 for a phase the process didn't go through (an embedded
-// interpreter has no PROCESS_START).
+// them, and 0 for a phase the process didn't go through (no SITE_* with -S,
+// no MAIN_START in an embedded interpreter).
 PyAPI_FUNC(void) _PyNSolid_GetMarks(PyTime_t marks[_PyNSolid_MARK_COUNT]);
 // Installs the agent's callbacks, or removes them with NULL.
 PyAPI_FUNC(void) _PyNSolid_SetCallbacks(const _PyNSolid_Callbacks *callbacks);

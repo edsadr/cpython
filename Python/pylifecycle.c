@@ -16,6 +16,7 @@
 #include "pycore_interpolation.h" // _PyInterpolation_InitTypes()
 #include "pycore_long.h"          // _PyLong_InitTypes()
 #include "pycore_moduleobject.h"  // _PyModule_InitModuleDictWatcher()
+#include "pycore_nsolid.h"        // _PyNSolid_Init()
 #include "pycore_object.h"        // _PyDebug_PrintTotalRefs()
 #include "pycore_obmalloc.h"      // _PyMem_init_obmalloc()
 #include "pycore_optimizer.h"     // _Py_Executors_InvalidateAll
@@ -139,7 +140,12 @@ _PyRuntime_Initialize(void)
     }
     runtime_initialized = 1;
 
-    return _PyRuntimeState_Init(&_PyRuntime);
+    PyStatus status = _PyRuntimeState_Init(&_PyRuntime);
+    if (_PyStatus_EXCEPTION(status)) {
+        return status;
+    }
+    _PyNSolid_SetMark(_PyNSolid_MARK_RUNTIME_INIT);
+    return _PyStatus_OK();
 }
 
 void
@@ -1478,10 +1484,24 @@ init_interp_main(PyThreadState *tstate)
         Py_XDECREF(warnoptions);
     }
 
+    if (is_main_interp) {
+        // Before site, so N|Solid's agent sees the application's imports.
+        status = _PyNSolid_Init(config);
+        if (_PyStatus_EXCEPTION(status)) {
+            return status;
+        }
+    }
+
     if (config->site_import) {
+        if (is_main_interp) {
+            _PyNSolid_SetMark(_PyNSolid_MARK_SITE_START);
+        }
         status = init_import_site();
         if (_PyStatus_EXCEPTION(status)) {
             return status;
+        }
+        if (is_main_interp) {
+            _PyNSolid_SetMark(_PyNSolid_MARK_SITE_END);
         }
     }
 
@@ -1569,6 +1589,7 @@ init_interp_main(PyThreadState *tstate)
 
     if (is_main_interp) {
         _PyRuntimeState_SetInitialized(interp->runtime, 1);
+        _PyNSolid_SetMark(_PyNSolid_MARK_INIT_DONE);
     }
 
     return _PyStatus_OK();
@@ -1626,6 +1647,7 @@ Py_InitializeFromConfig(const PyConfig *config)
     if (_PyStatus_EXCEPTION(status)) {
         return status;
     }
+    _PyNSolid_SetMark(_PyNSolid_MARK_CORE_INIT);
     config = _PyInterpreterState_GetConfig(tstate->interp);
 
     if (config->_init_main) {

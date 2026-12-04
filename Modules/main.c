@@ -7,6 +7,7 @@
 #include "pycore_initconfig.h"    // _PyArgv
 #include "pycore_interp.h"        // _PyInterpreterState.sysdict
 #include "pycore_long.h"          // _PyLong_GetOne()
+#include "pycore_nsolid.h"        // _PyNSolid_SetMark()
 #include "pycore_pathconfig.h"    // _PyPathConfig_ComputeSysPath0()
 #include "pycore_pylifecycle.h"   // _Py_PreInitializeFromPyArgv()
 #include "pycore_pystate.h"       // _PyInterpreterState_GET()
@@ -738,6 +739,7 @@ pymain_run_python(int *exitcode)
         goto error;
     }
 
+    _PyNSolid_SetMark(_PyNSolid_MARK_MAIN_START);
     if (config->run_command) {
         *exitcode = pymain_run_command(config->run_command);
     }

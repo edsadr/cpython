@@ -29,7 +29,8 @@ env:
   # threads and the GIL, fork, finalization and fatal errors, the profilers
   # and debuggers that read the interpreter's memory, and sys.monitoring.
   NSOLID_TESTS: >-
-    test_embed test_capi test_external_inspection test_profiling
+    test_nsolid test_embed test_capi test_cmd_line test_external_inspection
+    test_profiling
     test_faulthandler test_threading test_os test_gc test_asyncio test_site
     test_monitoring test_sys
 

@@ -33,6 +33,13 @@ are.
   `NSOLID_SAAS`, `NSOLID_OTLP` and `NSOLID_STATSD` enables the agent; `-E`
   and `-I` ignore the variables. No `PyConfig` field and no public type
   change: the agent calls four exported `_PyNSolid_*` functions.
+- `Python/pylifecycle.c` and `Modules/main.c`: the calls to the hooks. They
+  record when the runtime, the core (builtins and `sys`), `site` and the
+  main interpreter finished initializing, and when `__main__` started. When
+  the agent is enabled, the main interpreter imports `_nsolid` and calls
+  `_nsolid._start()` before it imports `site`. If the agent can't start,
+  Python says why on stderr and runs the application without it.
+- `Modules/_testinternalcapi.c` and `Lib/test/test_nsolid.py`: the tests.
 - `Makefile.pre.in`, `PCbuild/pythoncore.vcxproj` and its `.filters`: build
   the hooks.
 - `Tools/c-analyzer/cpython/ignored.tsv`: the hooks' globals, which are

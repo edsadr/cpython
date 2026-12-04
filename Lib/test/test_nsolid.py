@@ -1,0 +1,163 @@
+"""Tests for N|Solid's hooks: Include/internal/pycore_nsolid.h."""
+
+import os
+import subprocess
+import sys
+import textwrap
+import time
+import unittest
+from test import support
+from test.support import import_helper, os_helper
+
+_testinternalcapi = import_helper.import_module('_testinternalcapi')
+
+ENABLING_VARIABLES = (
+    'NSOLID_COMMAND', 'NSOLID_GRPC', 'NSOLID_SAAS', 'NSOLID_OTLP',
+    'NSOLID_STATSD',
+)
+MARKS = (
+    'runtime_init', 'core_init', 'site_start', 'site_end', 'init_done',
+    'main_start',
+)
+REPORT = textwrap.dedent('''
+    import _testinternalcapi
+    print(_testinternalcapi.nsolid_is_enabled())
+    print(*_testinternalcapi.nsolid_get_marks())
+''')
+NO_MODULE = (b'N|Solid: -X nsolid or an NSOLID_* environment variable '
+             b'enables the agent, but this Python has no _nsolid module')
+
+
+def run(*args, code=REPORT, agent=None, **env_vars):
+    """Runs Python without the caller's NSOLID_* variables. With agent,
+    PYTHONPATH points to a directory whose _nsolid.py holds agent."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith('NSOLID_') and k != 'PYTHONPATH'}
+    env.update(env_vars)
+    with os_helper.temp_dir() as path:
+        if agent is not None:
+            with open(os.path.join(path, '_nsolid.py'), 'w') as f:
+                f.write(textwrap.dedent(agent))
+            env['PYTHONPATH'] = path
+        return subprocess.run([sys.executable, *args, '-c', code],
+                              capture_output=True, env=env)
+
+
+def report(proc):
+    """Whether the agent is enabled, and the marks by name."""
+    enabled, marks = proc.stdout.decode().splitlines()[-2:]
+    return enabled == 'True', dict(zip(MARKS, map(int, marks.split())))
+
+
+# The agent that starts, and says so.
+AGENT = '''
+    import sys
+    def _start():
+        print('agent started, site imported:', 'site' in sys.modules,
+              file=sys.stderr)
+'''
+
+
+@support.requires_subprocess()
+class EnableTests(unittest.TestCase):
+
+    def check(self, *args, enabled, **env_vars):
+        proc = run(*args, agent=AGENT, **env_vars)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(report(proc)[0], enabled)
+        self.assertEqual(b'agent started' in proc.stderr, enabled)
+
+    def test_disabled_by_default(self):
+        self.check(enabled=False)
+
+    def test_x_option(self):
+        self.check('-X', 'nsolid', enabled=True)
+        self.check('-X', 'nsolid=1', enabled=True)
+        self.check('-X', 'nsolid=0', enabled=False)
+
+    def test_x_option_overrides_environment(self):
+        self.check('-X', 'nsolid=0', enabled=False, NSOLID_GRPC='localhost')
+
+    def test_x_option_invalid(self):
+        proc = run('-X', 'nsolid=2')
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(b'-X nsolid=n option: n must be 0 or 1', proc.stderr)
+
+    def test_environment(self):
+        for name in ENABLING_VARIABLES:
+            with self.subTest(name=name):
+                self.check(enabled=True, **{name: 'localhost:9001'})
+
+    def test_environment_empty(self):
+        self.check(enabled=False, NSOLID_COMMAND='')
+
+    def test_environment_ignored(self):
+        # -E and -I ignore PYTHONPATH too: the agent is missing, so check
+        # the flag only.
+        for option in ('-E', '-I'):
+            with self.subTest(option=option):
+                proc = run(option, NSOLID_COMMAND='localhost:9001')
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertFalse(report(proc)[0])
+                self.assertEqual(proc.stderr, b'')
+
+
+@support.requires_subprocess()
+class StartTests(unittest.TestCase):
+
+    def test_starts_before_site(self):
+        proc = run('-X', 'nsolid', agent=AGENT)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(b'agent started, site imported: False', proc.stderr)
+
+    def test_missing_module(self):
+        proc = run('-X', 'nsolid', code='print("ran")')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), b'ran')
+        self.assertIn(NO_MODULE, proc.stderr)
+
+    def test_failing_agent(self):
+        # The application runs without the agent.
+        for agent in ('def _start(): raise RuntimeError("no config")',
+                      'raise RuntimeError("no config")',
+                      'import _nsolid_missing_dependency',
+                      'pass'):
+            with self.subTest(agent=agent):
+                proc = run('-X', 'nsolid', code='print("ran")', agent=agent)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.strip(), b'ran')
+                self.assertIn(b"Exception ignored while starting N|Solid's "
+                              b"agent", proc.stderr)
+                self.assertNotIn(NO_MODULE, proc.stderr)
+
+
+@support.requires_subprocess()
+class MarkTests(unittest.TestCase):
+
+    def test_marks(self):
+        before = time.monotonic_ns()
+        proc = run()
+        after = time.monotonic_ns()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        marks = list(report(proc)[1].values())
+        self.assertEqual(len(marks), len(MARKS))
+        self.assertEqual(marks, sorted(marks))
+        self.assertGreater(marks[0], before)
+        self.assertLess(marks[-1], after)
+
+    def test_marks_without_site(self):
+        proc = run('-S')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        marks = report(proc)[1]
+        self.assertEqual((marks['site_start'], marks['site_end']), (0, 0))
+        self.assertGreater(marks['main_start'], marks['init_done'])
+        self.assertGreater(marks['init_done'], marks['runtime_init'])
+
+    def test_marks_set_once(self):
+        # Reading the marks again later returns the same values.
+        marks = _testinternalcapi.nsolid_get_marks()
+        self.assertEqual(_testinternalcapi.nsolid_get_marks(), marks)
+
+
+if __name__ == '__main__':
+    unittest.main()

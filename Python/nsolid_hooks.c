@@ -2,6 +2,7 @@
 
 #include "Python.h"
 #include "pycore_initconfig.h"    // _Py_get_xoption(), _Py_GetEnv()
+#include "pycore_runtime.h"        // _Py_ID()
 #include "pycore_nsolid.h"
 
 #include <wchar.h>                // wcschr(), wcscmp()
@@ -39,8 +40,41 @@ _PyNSolid_SetMark(_PyNSolid_Mark mark)
 }
 
 
+static void
+start_agent(void)
+{
+    PyObject *start = PyImport_ImportModuleAttrString("_nsolid", "_start");
+    if (start != NULL) {
+        PyObject *res = PyObject_CallNoArgs(start);
+        Py_DECREF(start);
+        if (res != NULL) {
+            Py_DECREF(res);
+            return;
+        }
+    }
+    else if (PyErr_ExceptionMatches(PyExc_ModuleNotFoundError)) {
+        PyObject *exc = PyErr_GetRaisedException();
+        PyObject *name = PyObject_GetAttr(exc, &_Py_ID(name));
+        int missing = (name != NULL && PyUnicode_Check(name)
+                       && PyUnicode_EqualToUTF8(name, "_nsolid"));
+        Py_XDECREF(name);
+        if (missing) {
+            Py_DECREF(exc);
+            PySys_WriteStderr(
+                "N|Solid: -X nsolid or an NSOLID_* environment variable "
+                "enables the agent, but this Python has no _nsolid module\n");
+            return;
+        }
+        PyErr_Clear();
+        PyErr_SetRaisedException(exc);
+    }
+    // The application runs without the agent.
+    PyErr_FormatUnraisable("Exception ignored while starting N|Solid's agent");
+}
+
+
 PyStatus
-_PyNSolid_InitEarly(const PyConfig *config)
+_PyNSolid_Init(const PyConfig *config)
 {
     int on = 0;
     const wchar_t *option = _Py_get_xoption(&config->xoptions, L"nsolid");
@@ -62,6 +96,9 @@ _PyNSolid_InitEarly(const PyConfig *config)
         }
     }
     _Py_atomic_store_int_relaxed(&enabled, on);
+    if (on) {
+        start_agent();
+    }
     return _PyStatus_OK();
 }
 
