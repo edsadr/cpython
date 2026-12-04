@@ -2,6 +2,7 @@
 #include "pycore_ceval.h"         // _PyEval_SignalReceived()
 #include "pycore_gc.h"            // _Py_RunGC()
 #include "pycore_initconfig.h"    // _PyStatus_OK()
+#include "pycore_nsolid.h"        // _PyNSolid_GilTaken()
 #include "pycore_optimizer.h"     // _Py_Executors_InvalidateCold()
 #include "pycore_pyerrors.h"      // _PyErr_GetRaisedException()
 #include "pycore_pylifecycle.h"   // _PyErr_Print()
@@ -247,6 +248,9 @@ drop_gil(PyInterpreterState *interp, PyThreadState *tstate, int final_release)
         _Py_atomic_store_ptr_relaxed(&gil->last_holder, tstate);
     }
 
+    if (_PyNSolid_GilStatsEnabled()) {
+        _PyNSolid_GilDropped();
+    }
     drop_gil_impl(tstate, gil);
 
 #ifdef FORCE_SWITCHING
@@ -322,6 +326,13 @@ take_gil(PyThreadState *tstate)
     MUTEX_LOCK(gil->mutex);
 
     tstate->gil_requested = 1;
+
+    // N|Solid: if another thread holds the GIL, when this one began waiting.
+    int nsolid_gil_stats = _PyNSolid_GilStatsEnabled();
+    PyTime_t nsolid_wait_start = 0;
+    if (nsolid_gil_stats && _Py_atomic_load_int_relaxed(&gil->locked)) {
+        (void)PyTime_MonotonicRaw(&nsolid_wait_start);
+    }
 
     int drop_requested = 0;
     while (_Py_atomic_load_int_relaxed(&gil->locked)) {
@@ -416,6 +427,10 @@ take_gil(PyThreadState *tstate)
     update_eval_breaker_for_thread(interp, tstate);
 
     MUTEX_UNLOCK(gil->mutex);
+
+    if (nsolid_gil_stats) {
+        _PyNSolid_GilTaken(gil, nsolid_wait_start, drop_requested);
+    }
 
     errno = err;
     return;

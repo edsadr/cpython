@@ -2,6 +2,8 @@
 
 #include "Python.h"
 #include "pycore_initconfig.h"    // _Py_get_xoption(), _Py_GetEnv()
+#include "pycore_interp.h"        // PyInterpreterState.ceval
+#include "pycore_pystate.h"       // _PyInterpreterState_Main()
 #include "pycore_runtime.h"        // _Py_ID()
 #include "pycore_nsolid.h"
 
@@ -25,6 +27,20 @@ static int exit_code = 0;
 static const _PyNSolid_Callbacks *callbacks = NULL;
 
 int _PyNSolid_gil_stats_enabled = 0;
+static uint64_t gil_acquisitions = 0;
+static uint64_t gil_contended = 0;
+static uint64_t gil_forced = 0;
+static PyTime_t gil_wait_ns = 0;
+static PyTime_t gil_hold_ns = 0;
+// Incremented each time stats are enabled, so that a thread that took the
+// GIL before then doesn't count its hold from an earlier period.
+static uint64_t gil_epoch = 0;
+// When the current thread took the main GIL, in which epoch; since is 0
+// when it doesn't hold it, or took it with stats disabled.
+static _Py_thread_local struct {
+    PyTime_t since;
+    uint64_t epoch;
+} gil_held;
 
 
 void
@@ -163,7 +179,63 @@ _PyNSolid_SetCallbacks(const _PyNSolid_Callbacks *cb)
 
 
 void
+_PyNSolid_GilTaken(struct _gil_runtime_state *gil, PyTime_t wait_start,
+                   int drop_requested)
+{
+    PyInterpreterState *main = _PyInterpreterState_Main();
+    if (main == NULL || gil != main->ceval.gil) {
+        return;
+    }
+    PyTime_t now;
+    if (PyTime_MonotonicRaw(&now) < 0) {
+        return;
+    }
+    _Py_atomic_add_uint64(&gil_acquisitions, 1);
+    if (wait_start != 0) {
+        _Py_atomic_add_uint64(&gil_contended, 1);
+        _Py_atomic_add_int64(&gil_wait_ns, now - wait_start);
+    }
+    if (drop_requested) {
+        _Py_atomic_add_uint64(&gil_forced, 1);
+    }
+    gil_held.since = now;
+    gil_held.epoch = _Py_atomic_load_uint64_relaxed(&gil_epoch);
+}
+
+
+void
+_PyNSolid_GilDropped(void)
+{
+    PyTime_t since = gil_held.since;
+    if (since == 0) {
+        return;
+    }
+    gil_held.since = 0;
+    PyTime_t now;
+    if (gil_held.epoch == _Py_atomic_load_uint64_relaxed(&gil_epoch)
+        && PyTime_MonotonicRaw(&now) == 0)
+    {
+        _Py_atomic_add_int64(&gil_hold_ns, now - since);
+    }
+}
+
+
+void
 _PyNSolid_SetGilStatsEnabled(int on)
 {
+    if (on) {
+        _Py_atomic_add_uint64(&gil_epoch, 1);
+    }
     _Py_atomic_store_int_relaxed(&_PyNSolid_gil_stats_enabled, on ? 1 : 0);
+}
+
+
+void
+_PyNSolid_GetGilStats(_PyNSolid_GilStats *stats)
+{
+    stats->acquisitions = _Py_atomic_load_uint64_relaxed(&gil_acquisitions);
+    stats->contended = _Py_atomic_load_uint64_relaxed(&gil_contended);
+    stats->forced = _Py_atomic_load_uint64_relaxed(&gil_forced);
+    stats->wait_ns = _Py_atomic_load_int64_relaxed(&gil_wait_ns);
+    stats->hold_ns = _Py_atomic_load_int64_relaxed(&gil_hold_ns);
 }

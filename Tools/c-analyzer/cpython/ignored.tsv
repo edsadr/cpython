@@ -67,6 +67,12 @@ Python/nsolid_hooks.c	-	has_exit_code	-
 Python/nsolid_hooks.c	-	exit_code	-
 Python/nsolid_hooks.c	-	callbacks	-
 Python/nsolid_hooks.c	-	_PyNSolid_gil_stats_enabled	-
+Python/nsolid_hooks.c	-	gil_acquisitions	-
+Python/nsolid_hooks.c	-	gil_contended	-
+Python/nsolid_hooks.c	-	gil_forced	-
+Python/nsolid_hooks.c	-	gil_wait_ns	-
+Python/nsolid_hooks.c	-	gil_hold_ns	-
+Python/nsolid_hooks.c	-	gil_epoch	-
 
 
 ##################################
@@ -205,6 +211,7 @@ Python/import.c	-	pkgcontext	-
 Python/pystate.c	-	_Py_tss_tstate	-
 Python/pystate.c	-	_Py_tss_gilstate	-
 Python/pystate.c	-	_Py_tss_interp	-
+Python/nsolid_hooks.c	-	gil_held	-
 
 ##-----------------------
 ## should be const

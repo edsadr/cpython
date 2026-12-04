@@ -1,5 +1,6 @@
 """Tests for N|Solid's hooks: Include/internal/pycore_nsolid.h."""
 
+import json
 import os
 import subprocess
 import sys
@@ -230,6 +231,75 @@ class CallbackTests(unittest.TestCase):
         self.assertLess(stderr.index('Fatal Python error: '),
                         stderr.index('nsolid fatal error: MESSAGE'))
         self.assertEqual(self.finalized(proc), [])
+
+
+GIL_WORKLOAD = '''
+    import json, sys, threading, time, _testinternalcapi
+    if not sys._is_gil_enabled():
+        print('{}')
+        sys.exit()
+    sys.setswitchinterval(1e-4)
+    def spin(n):
+        while n:
+            n -= 1
+    def contend():
+        threads = [threading.Thread(target=spin, args=(500_000,))
+                   for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+'''
+
+
+@support.requires_subprocess()
+class GilStatsTests(unittest.TestCase):
+
+    def stats(self, code):
+        proc = run(code=textwrap.dedent(GIL_WORKLOAD) + textwrap.dedent(code))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result = json.loads(proc.stdout)
+        if not result:
+            self.skipTest('the GIL is disabled')
+        return result
+
+    def test_disabled_by_default(self):
+        stats = self.stats('''
+            contend()
+            print(json.dumps(_testinternalcapi.nsolid_get_gil_stats()))
+        ''')
+        self.assertEqual(set(stats.values()), {0})
+
+    def test_contended(self):
+        stats = self.stats('''
+            _testinternalcapi.nsolid_set_gil_stats_enabled(True)
+            start = time.monotonic_ns()
+            contend()
+            elapsed = time.monotonic_ns() - start
+            _testinternalcapi.nsolid_set_gil_stats_enabled(False)
+            stats = _testinternalcapi.nsolid_get_gil_stats()
+            print(json.dumps(dict(stats, elapsed=elapsed)))
+        ''')
+        self.assertGreater(stats['acquisitions'], stats['contended'])
+        self.assertGreater(stats['contended'], 0)
+        self.assertGreater(stats['forced'], 0)
+        self.assertGreaterEqual(stats['contended'], stats['forced'])
+        self.assertGreater(stats['wait_ns'], 0)
+        self.assertGreater(stats['hold_ns'], 0)
+        # One thread holds the GIL at a time.
+        self.assertLessEqual(stats['hold_ns'], stats['elapsed'])
+
+    def test_stop(self):
+        stats = self.stats('''
+            _testinternalcapi.nsolid_set_gil_stats_enabled(True)
+            contend()
+            _testinternalcapi.nsolid_set_gil_stats_enabled(False)
+            before = _testinternalcapi.nsolid_get_gil_stats()
+            contend()
+            after = _testinternalcapi.nsolid_get_gil_stats()
+            print(json.dumps({'changed': before != after}))
+        ''')
+        self.assertFalse(stats['changed'])
 
 
 if __name__ == '__main__':

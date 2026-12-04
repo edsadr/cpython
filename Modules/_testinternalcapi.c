@@ -3337,6 +3337,30 @@ nsolid_set_test_callbacks(PyObject *self, PyObject *Py_UNUSED(args))
     Py_RETURN_NONE;
 }
 
+static PyObject *
+nsolid_set_gil_stats_enabled(PyObject *self, PyObject *arg)
+{
+    int enabled = PyObject_IsTrue(arg);
+    if (enabled < 0) {
+        return NULL;
+    }
+    _PyNSolid_SetGilStatsEnabled(enabled);
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+nsolid_get_gil_stats(PyObject *self, PyObject *Py_UNUSED(args))
+{
+    _PyNSolid_GilStats stats;
+    _PyNSolid_GetGilStats(&stats);
+    return Py_BuildValue("{sKsKsKsLsL}",
+                         "acquisitions", (unsigned long long)stats.acquisitions,
+                         "contended", (unsigned long long)stats.contended,
+                         "forced", (unsigned long long)stats.forced,
+                         "wait_ns", (long long)stats.wait_ns,
+                         "hold_ns", (long long)stats.hold_ns);
+}
+
 static PyMethodDef module_functions[] = {
     {"get_configs", get_configs, METH_NOARGS},
     {"get_eval_frame_stats", get_eval_frame_stats, METH_NOARGS, NULL},
@@ -3468,6 +3492,8 @@ static PyMethodDef module_functions[] = {
     {"nsolid_is_enabled", nsolid_is_enabled, METH_NOARGS},
     {"nsolid_get_marks", nsolid_get_marks, METH_NOARGS},
     {"nsolid_set_test_callbacks", nsolid_set_test_callbacks, METH_NOARGS},
+    {"nsolid_set_gil_stats_enabled", nsolid_set_gil_stats_enabled, METH_O},
+    {"nsolid_get_gil_stats", nsolid_get_gil_stats, METH_NOARGS},
     {NULL, NULL} /* sentinel */
 };
 

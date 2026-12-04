@@ -77,6 +77,14 @@ _PyNSolid_GilStatsEnabled(void)
     return _Py_atomic_load_int_relaxed(&_PyNSolid_gil_stats_enabled);
 }
 
+struct _gil_runtime_state;
+// The current thread took gil. wait_start is when it began waiting, or 0 if
+// the GIL was free; drop_requested whether it asked the holder to drop it.
+extern void _PyNSolid_GilTaken(struct _gil_runtime_state *gil,
+                               PyTime_t wait_start, int drop_requested);
+// The current thread is about to drop the GIL it holds.
+extern void _PyNSolid_GilDropped(void);
+
 
 /* For the agent. */
 
@@ -87,7 +95,26 @@ PyAPI_FUNC(int) _PyNSolid_IsEnabled(void);
 PyAPI_FUNC(void) _PyNSolid_GetMarks(PyTime_t marks[_PyNSolid_MARK_COUNT]);
 // Installs the agent's callbacks, or removes them with NULL.
 PyAPI_FUNC(void) _PyNSolid_SetCallbacks(const _PyNSolid_Callbacks *callbacks);
+
+/* What threads did with the main interpreter's GIL (and subinterpreters
+   that share it) while GIL stats were enabled. A free-threaded build
+   without the GIL counts nothing. The counts only grow; the agent reports
+   differences. A hold counts when the thread drops the GIL, if stats were
+   enabled when it took it. */
+typedef struct {
+    uint64_t acquisitions;  // times a thread took the GIL
+    uint64_t contended;     // of those, after waiting for another thread
+    uint64_t forced;        // of those, after asking the holder to drop it,
+                            // because it held it longer than the switch
+                            // interval (sys.getswitchinterval())
+    PyTime_t wait_ns;       // total time threads waited for the GIL
+    PyTime_t hold_ns;       // total time threads held it
+} _PyNSolid_GilStats;
+
+// Starts or stops counting; off at start-up. Starting doesn't reset the
+// counts.
 PyAPI_FUNC(void) _PyNSolid_SetGilStatsEnabled(int enabled);
+PyAPI_FUNC(void) _PyNSolid_GetGilStats(_PyNSolid_GilStats *stats);
 
 #ifdef __cplusplus
 }

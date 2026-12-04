@@ -44,6 +44,12 @@ are.
   finalizes: after the non-daemon threads ended and the atexit callbacks
   ran, before the other threads are stopped. Its fatal-error callback runs
   after Python's own fatal error report.
+- `Python/ceval_gil.c`: GIL statistics, off until the agent turns them on:
+  how often threads took the main interpreter's GIL, how often they waited
+  for it or had to ask the holder to drop it, and how long they waited for
+  it and held it. Off, they cost one relaxed atomic load each time a thread
+  takes or drops the GIL. The counters live in `Python/nsolid_hooks.c`, so
+  no interpreter or thread state structure changes.
 - `Modules/_testinternalcapi.c` and `Lib/test/test_nsolid.py`: the tests.
 - `Makefile.pre.in`, `PCbuild/pythoncore.vcxproj` and its `.filters`: build
   the hooks.
