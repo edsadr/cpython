@@ -838,7 +838,16 @@ Py_RunMain(void)
     _PyRuntime.signals.unhandled_keyboard_interrupt = 0;
 
     pymain_run_python(&exitcode);
-    _PyNSolid_SetExitCode(exitcode);
+    int nsolid_exitcode = exitcode;
+    if (_PyRuntime.signals.unhandled_keyboard_interrupt) {
+        // What the parent sees once exit_sigint() ends the process.
+#ifdef MS_WINDOWS
+        nsolid_exitcode = (int)STATUS_CONTROL_C_EXIT;
+#else
+        nsolid_exitcode = SIGINT + 128;
+#endif
+    }
+    _PyNSolid_SetExitCode(nsolid_exitcode);
 
     if (Py_FinalizeEx() < 0) {
         /* Value unlikely to be confused with a non-error exit status or

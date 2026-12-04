@@ -184,6 +184,14 @@ class CallbackTests(unittest.TestCase):
         self.check_exit_code('import sys; sys.exit(3)', 3)
         self.check_exit_code('raise ValueError', 1)
 
+    @unittest.skipIf(sys.platform == 'win32', 'POSIX signals')
+    def test_keyboard_interrupt(self):
+        # Python ends by SIGINT, so the agent reports what a shell shows.
+        proc = self.run_with_callbacks('raise KeyboardInterrupt')
+        self.assertEqual(proc.returncode, -2, proc.stderr)
+        self.assertEqual(self.finalized(proc), [
+            'nsolid finalize: has_exit_code=1 exit_code=130'])
+
     def test_after_threads_and_atexit(self):
         proc = self.run_with_callbacks('''
             import atexit, threading, time

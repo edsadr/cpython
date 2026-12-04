@@ -39,7 +39,9 @@ are.
   the agent is enabled, the main interpreter imports `_nsolid` and calls
   `_nsolid._start()` before it imports `site`. If the agent can't start,
   Python says why on stderr and runs the application without it.
-  `Py_RunMain()` and `Py_Exit()` record the exit code before finalizing.
+  `Py_RunMain()` and `Py_Exit()` record the exit code before finalizing;
+  for an unhandled `KeyboardInterrupt`, which ends Python by SIGINT, it is
+  130, as a shell shows it.
   The agent's finalize callback runs once, when the main interpreter
   finalizes: after the non-daemon threads ended and the atexit callbacks
   ran, before the other threads are stopped. Its fatal-error callback runs

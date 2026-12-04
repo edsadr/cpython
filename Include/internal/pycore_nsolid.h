@@ -39,7 +39,9 @@ typedef struct {
        ran, while other threads still run and the interpreter is intact.
        has_exit_code is 0 when Python finalizes without exiting, as an
        embedder may; otherwise exit_code is what Py_RunMain() or Py_Exit()
-       exits with, unless finalization itself fails (120). */
+       exits with, unless finalization itself fails (120). An unhandled
+       KeyboardInterrupt ends the process by SIGINT, which a shell shows
+       as 130 (128 + SIGINT): exit_code is 130 then. */
     void (*finalize)(int has_exit_code, int exit_code);
     /* On a fatal error (Py_FatalError() and the like), after Python wrote
        its report to fd and before the process aborts. msg may be NULL. The
