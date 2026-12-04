@@ -60,6 +60,14 @@ Python/parking_lot.c	-	buckets	-
 ## data needed for introspecting asyncio state from debuggers and profilers
 Modules/_asynciomodule.c	-	_Py_AsyncioDebug	-
 
+## N|Solid hooks: one process, read and written atomically
+Python/nsolid_hooks.c	-	enabled	-
+Python/nsolid_hooks.c	-	marks	-
+Python/nsolid_hooks.c	-	has_exit_code	-
+Python/nsolid_hooks.c	-	exit_code	-
+Python/nsolid_hooks.c	-	callbacks	-
+Python/nsolid_hooks.c	-	_PyNSolid_gil_stats_enabled	-
+
 
 ##################################
 ## state tied to Py_Main()

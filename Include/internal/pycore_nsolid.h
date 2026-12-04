@@ -1,0 +1,84 @@
+#ifndef Py_INTERNAL_NSOLID_H
+#define Py_INTERNAL_NSOLID_H
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifndef Py_BUILD_CORE
+#  error "this header requires Py_BUILD_CORE define"
+#endif
+
+/* N|Solid hooks: where the interpreter tells N|Solid's agent, the _nsolid
+   extension, about the process. When each start-up phase began, the exit
+   code, finalization, fatal errors, and how long threads wait for the GIL.
+
+   The agent is enabled by -X nsolid, or by NSOLID_COMMAND, NSOLID_GRPC,
+   NSOLID_SAAS, NSOLID_OTLP or NSOLID_STATSD in the environment, as N|Solid
+   for Node.js is (not with -E or -I). -X nsolid=0 disables it whatever the
+   environment says. Until the agent installs its callbacks, a hook stores a
+   value or does nothing: the interpreter behaves as upstream's. */
+
+/* The start-up phases, in order. */
+typedef enum {
+    _PyNSolid_MARK_PROCESS_START = 0,   // pymain_init(): Py_Main() began
+    _PyNSolid_MARK_RUNTIME_INIT,        // _PyRuntime_Initialize(), first call
+    _PyNSolid_MARK_SITE_START,          // the site module's import began
+    _PyNSolid_MARK_SITE_END,            // and ended
+    _PyNSolid_MARK_INIT_DONE,           // the main interpreter is initialized
+    _PyNSolid_MARK_MAIN_START,          // __main__ is about to run
+    _PyNSolid_MARK_COUNT
+} _PyNSolid_Mark;
+
+/* What the agent installs. Either may be NULL. The agent keeps the struct
+   alive: the interpreter holds a pointer to it. */
+typedef struct {
+    /* At finalization, once: with the GIL, after the atexit callbacks ran
+       and before other threads are stopped. has_exit_code is 0 when the
+       application finalizes without exiting, as an embedder may. */
+    void (*finalize)(int has_exit_code, int exit_code);
+    /* On a fatal error (Py_FatalError() and the like), before the process
+       aborts. Must be async-signal-safe: write to fd and return. */
+    void (*fatal_error)(int fd, const char *msg);
+} _PyNSolid_Callbacks;
+
+
+/* Called by the interpreter. */
+
+// Stores when a start-up phase began, by the monotonic clock: the first
+// time only, so re-initializing an embedded interpreter keeps the process's.
+extern void _PyNSolid_SetMark(_PyNSolid_Mark mark);
+// Reads -X nsolid and the environment: whether the agent is enabled.
+extern PyStatus _PyNSolid_InitEarly(const PyConfig *config);
+// The code the process exits with; the latest one wins.
+extern void _PyNSolid_SetExitCode(int exit_code);
+// Calls the agent's finalize callback, once, then forgets the callbacks.
+extern void _PyNSolid_OnFinalize(void);
+// Calls the agent's fatal_error callback. Async-signal-safe.
+extern void _PyNSolid_OnFatalError(int fd, const char *msg);
+
+// Whether take_gil() and drop_gil() count GIL wait and hold times. Read on
+// every GIL switch, so a relaxed load of one int.
+extern int _PyNSolid_gil_stats_enabled;
+
+static inline int
+_PyNSolid_GilStatsEnabled(void)
+{
+    return _Py_atomic_load_int_relaxed(&_PyNSolid_gil_stats_enabled);
+}
+
+
+/* For the agent. */
+
+PyAPI_FUNC(int) _PyNSolid_IsEnabled(void);
+// Copies the marks: monotonic nanoseconds, as time.monotonic_ns() reads
+// them, and 0 for a phase the process didn't go through (an embedded
+// interpreter has no PROCESS_START).
+PyAPI_FUNC(void) _PyNSolid_GetMarks(PyTime_t marks[_PyNSolid_MARK_COUNT]);
+// Installs the agent's callbacks, or removes them with NULL.
+PyAPI_FUNC(void) _PyNSolid_SetCallbacks(const _PyNSolid_Callbacks *callbacks);
+PyAPI_FUNC(void) _PyNSolid_SetGilStatsEnabled(int enabled);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* !Py_INTERNAL_NSOLID_H */

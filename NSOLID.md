@@ -26,6 +26,17 @@ are.
   the tests the hooks touch. It checks that the public ABI still matches
   `Doc/data/python3.15.abi` and that generated files are up to date.
 - `NSOLID.md`: this file.
+- `Include/internal/pycore_nsolid.h` and `Python/nsolid_hooks.c`: the hooks.
+  The interpreter records when each start-up phase began and the exit code,
+  and calls the agent at finalization and on a fatal error. `-X nsolid`
+  (`-X nsolid=0` disables it) or one of `NSOLID_COMMAND`, `NSOLID_GRPC`,
+  `NSOLID_SAAS`, `NSOLID_OTLP` and `NSOLID_STATSD` enables the agent; `-E`
+  and `-I` ignore the variables. No `PyConfig` field and no public type
+  change: the agent calls four exported `_PyNSolid_*` functions.
+- `Makefile.pre.in`, `PCbuild/pythoncore.vcxproj` and its `.filters`: build
+  the hooks.
+- `Tools/c-analyzer/cpython/ignored.tsv`: the hooks' globals, which are
+  process-wide and read and written atomically.
 
 ## Building and testing
 

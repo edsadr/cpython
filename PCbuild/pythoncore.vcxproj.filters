@@ -762,6 +762,9 @@
     <ClInclude Include="..\Include\internal\pycore_namespace.h">
       <Filter>Include</Filter>
     </ClInclude>
+    <ClInclude Include="..\Include\internal\pycore_nsolid.h">
+      <Filter>Include\internal</Filter>
+    </ClInclude>
     <ClInclude Include="..\Include\internal\pycore_object.h">
       <Filter>Include\internal</Filter>
     </ClInclude>
@@ -1515,6 +1518,9 @@
       <Filter>Python</Filter>
     </ClCompile>
     <ClCompile Include="..\Python\mystrtoul.c">
+      <Filter>Python</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Python\nsolid_hooks.c">
       <Filter>Python</Filter>
     </ClCompile>
     <ClCompile Include="..\Python\object_stack.c">
