@@ -7,7 +7,7 @@
 #include "pycore_initconfig.h"    // _PyArgv
 #include "pycore_interp.h"        // _PyInterpreterState.sysdict
 #include "pycore_long.h"          // _PyLong_GetOne()
-#include "pycore_nsolid.h"        // _PyNSolid_SetMark()
+#include "pycore_nsolid.h"        // _PyNSolid_SetMark(), _PyNSolid_SetExitCode()
 #include "pycore_pathconfig.h"    // _PyPathConfig_ComputeSysPath0()
 #include "pycore_pylifecycle.h"   // _Py_PreInitializeFromPyArgv()
 #include "pycore_pystate.h"       // _PyInterpreterState_GET()
@@ -838,6 +838,7 @@ Py_RunMain(void)
     _PyRuntime.signals.unhandled_keyboard_interrupt = 0;
 
     pymain_run_python(&exitcode);
+    _PyNSolid_SetExitCode(exitcode);
 
     if (Py_FinalizeEx() < 0) {
         /* Value unlikely to be confused with a non-error exit status or

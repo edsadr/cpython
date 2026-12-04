@@ -120,6 +120,10 @@ _PyNSolid_OnFinalize(void)
     }
     int has = _Py_atomic_load_int_acquire(&has_exit_code);
     cb->finalize(has, has ? _Py_atomic_load_int_relaxed(&exit_code) : 0);
+    if (PyErr_Occurred()) {
+        PyErr_FormatUnraisable("Exception ignored in N|Solid's agent "
+                               "at finalization");
+    }
 }
 
 

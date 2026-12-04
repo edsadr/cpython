@@ -34,12 +34,17 @@ typedef enum {
 /* What the agent installs. Either may be NULL. The agent keeps the struct
    alive: the interpreter holds a pointer to it. */
 typedef struct {
-    /* At finalization, once: with the GIL, after the atexit callbacks ran
-       and before other threads are stopped. has_exit_code is 0 when the
-       application finalizes without exiting, as an embedder may. */
+    /* When the main interpreter finalizes, once: with the GIL, after the
+       threading module's non-daemon threads ended and the atexit callbacks
+       ran, while other threads still run and the interpreter is intact.
+       has_exit_code is 0 when Python finalizes without exiting, as an
+       embedder may; otherwise exit_code is what Py_RunMain() or Py_Exit()
+       exits with, unless finalization itself fails (120). */
     void (*finalize)(int has_exit_code, int exit_code);
-    /* On a fatal error (Py_FatalError() and the like), before the process
-       aborts. Must be async-signal-safe: write to fd and return. */
+    /* On a fatal error (Py_FatalError() and the like), after Python wrote
+       its report to fd and before the process aborts. msg may be NULL. The
+       process may be in any state, without the GIL: write to fd, or do
+       what is async-signal-safe, and return. */
     void (*fatal_error)(int fd, const char *msg);
 } _PyNSolid_Callbacks;
 

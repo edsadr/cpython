@@ -3302,6 +3302,41 @@ nsolid_get_marks(PyObject *self, PyObject *Py_UNUSED(args))
     return result;
 }
 
+static void
+nsolid_test_finalize(int has_exit_code, int exit_code)
+{
+    char buf[80];
+    int n = PyOS_snprintf(buf, sizeof(buf),
+                          "nsolid finalize: has_exit_code=%d exit_code=%d\n",
+                          has_exit_code, exit_code);
+    (void)_Py_write_noraise(1, buf, n);
+}
+
+static void
+nsolid_test_fatal_error(int fd, const char *msg)
+{
+    const char *prefix = "nsolid fatal error: ";
+    (void)_Py_write_noraise(fd, prefix, strlen(prefix));
+    if (msg != NULL) {
+        (void)_Py_write_noraise(fd, msg, strlen(msg));
+    }
+    (void)_Py_write_noraise(fd, "\n", 1);
+}
+
+static const _PyNSolid_Callbacks nsolid_test_callbacks = {
+    .finalize = nsolid_test_finalize,
+    .fatal_error = nsolid_test_fatal_error,
+};
+
+// Installs callbacks that write what they're called with: finalize to
+// stdout, fatal_error to the fd it gets.
+static PyObject *
+nsolid_set_test_callbacks(PyObject *self, PyObject *Py_UNUSED(args))
+{
+    _PyNSolid_SetCallbacks(&nsolid_test_callbacks);
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef module_functions[] = {
     {"get_configs", get_configs, METH_NOARGS},
     {"get_eval_frame_stats", get_eval_frame_stats, METH_NOARGS, NULL},
@@ -3432,6 +3467,7 @@ static PyMethodDef module_functions[] = {
     {"test_thread_state_ensure_from_view_interp_switch", test_thread_state_ensure_from_view_interp_switch, METH_NOARGS},
     {"nsolid_is_enabled", nsolid_is_enabled, METH_NOARGS},
     {"nsolid_get_marks", nsolid_get_marks, METH_NOARGS},
+    {"nsolid_set_test_callbacks", nsolid_set_test_callbacks, METH_NOARGS},
     {NULL, NULL} /* sentinel */
 };
 

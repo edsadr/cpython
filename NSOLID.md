@@ -39,6 +39,11 @@ are.
   the agent is enabled, the main interpreter imports `_nsolid` and calls
   `_nsolid._start()` before it imports `site`. If the agent can't start,
   Python says why on stderr and runs the application without it.
+  `Py_RunMain()` and `Py_Exit()` record the exit code before finalizing.
+  The agent's finalize callback runs once, when the main interpreter
+  finalizes: after the non-daemon threads ended and the atexit callbacks
+  ran, before the other threads are stopped. Its fatal-error callback runs
+  after Python's own fatal error report.
 - `Modules/_testinternalcapi.c` and `Lib/test/test_nsolid.py`: the tests.
 - `Makefile.pre.in`, `PCbuild/pythoncore.vcxproj` and its `.filters`: build
   the hooks.

@@ -2321,6 +2321,12 @@ make_pre_finalization_calls(PyThreadState *tstate, int subinterpreters)
 
         _PyAtExit_Call(tstate->interp);
 
+        if (_Py_IsMainInterpreter(interp)) {
+            // N|Solid's agent, once: after the application's threads and
+            // atexit callbacks, while the interpreter is intact.
+            _PyNSolid_OnFinalize();
+        }
+
         if (subinterpreters) {
             /* Clean up any lingering subinterpreters.
              * Two preconditions need to be met here:
@@ -3743,6 +3749,8 @@ fatal_error(int fd, int header, const char *prefix, const char *msg,
 
     _Py_DumpExtensionModules(fd, interp);
 
+    _PyNSolid_OnFatalError(fd, msg);
+
     /* The main purpose of faulthandler is to display the traceback.
        This function already did its best to display a traceback.
        Disable faulthandler to prevent writing a second traceback
@@ -3926,6 +3934,7 @@ Py_Exit(int sts)
     if (tstate != NULL && _PyThreadState_IsRunningMain(tstate)) {
         _PyInterpreterState_SetNotRunningMain(tstate->interp);
     }
+    _PyNSolid_SetExitCode(sts);
     if (_Py_Finalize(&_PyRuntime) < 0) {
         sts = 120;
     }

@@ -159,5 +159,78 @@ class MarkTests(unittest.TestCase):
         self.assertEqual(_testinternalcapi.nsolid_get_marks(), marks)
 
 
+@support.requires_subprocess()
+class CallbackTests(unittest.TestCase):
+
+    def run_with_callbacks(self, code):
+        code = ('import _testinternalcapi\n'
+                '_testinternalcapi.nsolid_set_test_callbacks()\n'
+                + textwrap.dedent(code))
+        return run(code=code)
+
+    def finalized(self, proc):
+        return [line for line in proc.stdout.decode().splitlines()
+                if line.startswith('nsolid finalize:')]
+
+    def check_exit_code(self, code, exit_code):
+        proc = self.run_with_callbacks(code)
+        self.assertEqual(proc.returncode, exit_code, proc.stderr)
+        self.assertEqual(self.finalized(proc), [
+            f'nsolid finalize: has_exit_code=1 exit_code={exit_code}'])
+
+    def test_exit_code(self):
+        self.check_exit_code('pass', 0)
+        self.check_exit_code('import sys; sys.exit(3)', 3)
+        self.check_exit_code('raise ValueError', 1)
+
+    def test_after_threads_and_atexit(self):
+        proc = self.run_with_callbacks('''
+            import atexit, threading, time
+            def work():
+                time.sleep(0.2)
+                print('thread done', flush=True)
+            atexit.register(print, 'atexit ran', flush=True)
+            threading.Thread(target=work).start()
+        ''')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.decode().splitlines(), [
+            'thread done',
+            'atexit ran',
+            'nsolid finalize: has_exit_code=1 exit_code=0',
+        ])
+
+    def test_once(self):
+        # Ending a subinterpreter doesn't finalize the agent.
+        import_helper.import_module('_interpreters')
+        proc = self.run_with_callbacks('''
+            import _interpreters
+            _interpreters.destroy(_interpreters.create())
+        ''')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(self.finalized(proc)), 1)
+
+    def test_os_exit(self):
+        proc = self.run_with_callbacks('import os; os._exit(4)')
+        self.assertEqual(proc.returncode, 4, proc.stderr)
+        self.assertEqual(self.finalized(proc), [])
+
+    def test_fatal_error(self):
+        import_helper.import_module('_testcapi')
+        proc = self.run_with_callbacks('''
+            import _testcapi
+            from test.support import SuppressCrashReport
+            with SuppressCrashReport():
+                _testcapi.fatal_error(b'MESSAGE')
+        ''')
+        self.assertNotEqual(proc.returncode, 0)
+        stderr = proc.stderr.decode()
+        # After Python's own report.
+        self.assertIn('Fatal Python error: ', stderr)
+        self.assertIn('nsolid fatal error: MESSAGE', stderr)
+        self.assertLess(stderr.index('Fatal Python error: '),
+                        stderr.index('nsolid fatal error: MESSAGE'))
+        self.assertEqual(self.finalized(proc), [])
+
+
 if __name__ == '__main__':
     unittest.main()
