@@ -1,0 +1,139 @@
+name: N|Solid
+
+# CI for NodeSource's CPython: the nsolid/* base branches and the python/*
+# branches stacked on them. Upstream's workflows are left as they are; their
+# push triggers (main, 3.*) don't match these branches, so a rebase onto a new
+# 3.15.x never conflicts here.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'nsolid/**'
+      - 'python/**'
+  pull_request:
+    branches:
+      - 'nsolid/**'
+      - 'python/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_COLOR: 1
+  # The tests the N|Solid hooks touch: start-up and embedding, the C API,
+  # threads and the GIL, fork, finalization and fatal errors, the profilers
+  # and debuggers that read the interpreter's memory, and sys.monitoring.
+  NSOLID_TESTS: >-
+    test_embed test_capi test_external_inspection test_profiling
+    test_faulthandler test_threading test_os test_gc test_asyncio test_site
+    test_monitoring test_sys
+
+jobs:
+  linux:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64-glibc
+            runs-on: ubuntu-26.04
+          - target: linux-aarch64-glibc
+            runs-on: ubuntu-26.04-arm
+          - target: linux-x86_64-musl
+            runs-on: ubuntu-26.04
+            alpine: true
+          - target: linux-aarch64-musl
+            runs-on: ubuntu-26.04-arm
+            alpine: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        if: ${{ !matrix.alpine }}
+        run: sudo ./.github/workflows/posix-deps-apt.sh
+      - name: Build and test
+        if: ${{ !matrix.alpine }}
+        run: |
+          ./configure --with-pydebug
+          make -j"$(nproc)"
+          make test TESTOPTS="$NSOLID_TESTS"
+      # GitHub runs JavaScript actions in Alpine containers on x64 runners
+      # only, so musl builds check out on the runner and build in Docker.
+      - name: Build and test (musl)
+        if: ${{ matrix.alpine }}
+        run: |
+          docker run --rm -e NSOLID_TESTS -v "$PWD:/src" -w /src alpine:3.22 sh -euc '
+            apk add --no-cache bash build-base linux-headers pkgconf \
+              bzip2-dev libffi-dev ncurses-dev openssl-dev readline-dev \
+              sqlite-dev xz-dev zlib-dev
+            ./configure --with-pydebug
+            make -j"$(nproc)"
+            make test TESTOPTS="$NSOLID_TESTS"
+          '
+
+  check-abi:
+    name: Public ABI unchanged
+    # As upstream's check-abi job: 24.04 causes spurious errors.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.x'
+      - name: Install dependencies
+        run: |
+          sudo ./.github/workflows/posix-deps-apt.sh
+          sudo apt-get install -yq --no-install-recommends abigail-tools
+      - name: Build CPython
+        env:
+          CFLAGS: -g3 -O0
+        run: |
+          ./configure --enable-shared
+          make -j4
+      - name: Compare against Doc/data/python3.15.abi
+        run: make check-abidump
+
+  check-generated-files:
+    name: Generated files up to date
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.x'
+      - name: Install dependencies
+        run: sudo ./.github/workflows/posix-deps-apt.sh
+      - name: Configure CPython
+        run: ./configure --config-cache --with-pydebug --enable-shared
+      - name: Regenerate
+        run: |
+          make -j4 regen-all
+          make regen-stdlib-module-names regen-sbom
+      - name: Check for changes
+        run: |
+          git add -u
+          if test -n "$(git status --porcelain)"; then
+            echo "Generated files are not up to date: run make regen-all."
+            git diff --staged || true
+            exit 1
+          fi
+      - name: Exported libpython symbols
+        run: make smelly
+      - name: Limited ABI symbols
+        run: make check-limited-abi
+      - name: C global variables
+        run: make check-c-globals
