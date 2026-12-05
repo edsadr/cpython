@@ -80,6 +80,16 @@ macro(nsolid_fetch_deps mode)
   set(gRPC_ABSL_PROVIDER "module" CACHE STRING "" FORCE)
   # Never link the build machine's libsystemd: a wheel can't count on it.
   set(gRPC_USE_SYSTEMD "OFF" CACHE STRING "" FORCE)
+  # gRPC names its threads only with glibc, though musl has
+  # pthread_setname_np too. The agent finds gRPC's threads by name to wait
+  # for them to end before fork() (core/process.cc), so name them with musl.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(CheckSymbolExists)
+    check_symbol_exists(__GLIBC__ "features.h" NSOLID_HAVE_GLIBC)
+    if(NOT NSOLID_HAVE_GLIBC)
+      add_compile_definitions(GPR_LINUX_PTHREAD_NAME=1)
+    endif()
+  endif()
   # Everything they define stays inside _nsolid.
   set(CMAKE_CXX_VISIBILITY_PRESET hidden)
   set(CMAKE_C_VISIBILITY_PRESET hidden)
