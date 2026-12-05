@@ -13,10 +13,21 @@ message ProfileArgs {
     HeapProfileArgs heap_profile = 5;
     HeapSamplingArgs heap_sampling = 6;
     HeapSnapshotArgs heap_snapshot = 7;
+
+    // The Console's own fields start at 1000 (info.proto says why).
+
+    // A count of live objects by type, from the Python agent. N|Solid's agents
+    // have no such command.
+    HeapCensusArgs heap_census = 1000;
   }
 }
 
 message CPUProfileArgs {
+  // The Console's own fields start at 1000 (info.proto says why).
+
+  // Microseconds between samples. 0 leaves it to the agent: the Python agent
+  // samples every 10 ms.
+  uint64 sample_interval_us = 1000;
 }
 
 message HeapProfileArgs {
@@ -32,4 +43,13 @@ message HeapSamplingArgs {
 
 message HeapSnapshotArgs {
   bool redacted = 1;
+}
+
+// A heap census: how many live objects of each type, and their sizes.
+message HeapCensusArgs {
+  // The most types listed, largest first; 0 leaves it to the agent.
+  uint32 max_types = 1;
+  // Leave out what could hold application data: the census names types and
+  // their modules only, never an object's contents.
+  bool redacted = 2;
 }

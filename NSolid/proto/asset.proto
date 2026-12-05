@@ -17,4 +17,12 @@ message Asset {
   uint64 duration = 6;  // Duration of the profile in milliseconds
   double start_ts = 7;  // Timestamp when the profile was taken in milliseconds from epoch
   double end_ts = 8;    // Timestamp when the profile was completed in milliseconds from epoch
+
+  // The Console's own fields start at 1000 (info.proto says why).
+
+  // What `data` holds: "v8.cpuprofile", "v8.heapsnapshot", "v8.heapprofile",
+  // "pprof" or "cpython.heapcensus". Absent means the V8 format the command
+  // implies, which is all N|Solid's agents send. Set on the first Asset of a
+  // stream.
+  optional string format = 1000;
 }

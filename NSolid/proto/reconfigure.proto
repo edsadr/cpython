@@ -27,6 +27,16 @@ message ReconfigureBody {
   optional double traceSampleRate = 14;
   optional EbpfProfilingState ebpfProfiling = 15;
   optional bool sourceCodeEnabled = 16;
+
+  // The Console's own fields start at 1000 (info.proto says why). Only the
+  // Python agent applies these.
+
+  // Milliseconds one thread may hold the GIL while others wait before the
+  // agent reports it, as a BlockedLoopEvent with BLOCKED_REASON_GIL_HOLD.
+  optional uint64 gilHoldThreshold = 1000;
+  // Time asyncio's callbacks, and report one that runs past
+  // blockedLoopThreshold as a blocked event loop.
+  optional bool asyncioTracking = 1001;
 }
 
 message ReconfigureEvent {

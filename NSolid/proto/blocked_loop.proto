@@ -9,6 +9,16 @@ import "common.proto";
 
 package grpcagent;
 
+// What was blocked. The Console's own enum: N|Solid's agents send none, which
+// reads as BLOCKED_REASON_UNSPECIFIED and means an event loop, as before.
+enum BlockedReason {
+  BLOCKED_REASON_UNSPECIFIED = 0;
+  // An event loop: libuv's in Node.js, asyncio's in Python.
+  BLOCKED_REASON_EVENT_LOOP = 1;
+  // One thread held Python's GIL while others waited for it.
+  BLOCKED_REASON_GIL_HOLD = 2;
+}
+
 message Stack {
   bool is_eval = 1;
   string script_name = 2;
@@ -16,6 +26,12 @@ message Stack {
   int32 line_number = 4;
   int32 column = 5;
   int32 script_id = 6;
+
+  // The Console's own fields start at 1000 (info.proto says why).
+
+  // The frame's module, as Python names it: "json.decoder". Absent for
+  // JavaScript.
+  optional string module = 1000;
 }
 
 message BlockedLoopBody {
@@ -24,6 +40,13 @@ message BlockedLoopBody {
   int32 loop_id = 3;
   int32 callback_cntr = 4;
   repeated Stack stack = 5;
+
+  // The Console's own fields start at 1000 (info.proto says why).
+
+  BlockedReason reason = 1000;
+  // With BLOCKED_REASON_GIL_HOLD: the native id of the thread that held the
+  // GIL. `stack` is that thread's.
+  int64 gil_holder_thread_id = 1001;
 }
 
 message BlockedLoopEvent {
@@ -36,6 +59,11 @@ message UnblockedLoopBody {
   int32 blocked_for = 2;
   int32 loop_id = 3;
   int32 callback_cntr = 4;
+
+  // The Console's own fields start at 1000 (info.proto says why).
+
+  // The same reason as the BlockedLoopEvent this one ends.
+  BlockedReason reason = 1000;
 }
 
 message UnblockedLoopEvent {
