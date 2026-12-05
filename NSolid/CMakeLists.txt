@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.28)
 project(nsolid_agent LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -32,8 +32,8 @@ set(NSOLID_SERVICE_PROTOS
   opentelemetry/proto/collector/logs/v1/logs_service.proto)
 
 set(NSOLID_PROTO_INCLUDES -I ${NSOLID_PROTO_DIR})
-if(NSOLID_DEPS STREQUAL "bundled")
-  list(APPEND NSOLID_PROTO_INCLUDES -I ${nsolid_protobuf_SOURCE_DIR}/src)
+if(NSOLID_PROTO_INCLUDE)
+  list(APPEND NSOLID_PROTO_INCLUDES -I ${NSOLID_PROTO_INCLUDE})
 endif()
 
 set(NSOLID_GEN_SOURCES)

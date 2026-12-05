@@ -38,13 +38,16 @@ test = ["pytest>=8", "grpcio>=1.60", "grpcio-tools>=1.60", "protobuf>=4.25",
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
-cmake.version = ">=3.24"
+cmake.version = ">=3.28"
 build-dir = "build/{wheel_tag}"
 wheel.packages = ["python/nsolid"]
-# The dependencies are built from source at N|Solid's versions (cmake/deps.cmake).
-# For development against the system's gRPC and protobuf:
-#   pip install -C cmake.define.NSOLID_DEPS=system .
-cmake.define.NSOLID_DEPS = "bundled"
+# The dependencies are built from source at N|Solid's versions
+# (cmake/deps.cmake), or taken from a prefix deps/ installed them into
+# (NSOLID_DEPS=prefix NSOLID_DEPS_PREFIX=...). For development against the
+# system's gRPC and protobuf: pip install -C cmake.define.NSOLID_DEPS=system .
+[tool.scikit-build.cmake.define]
+NSOLID_DEPS = { env = "NSOLID_DEPS", default = "bundled" }
+NSOLID_DEPS_PREFIX = { env = "NSOLID_DEPS_PREFIX", default = "" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -57,3 +60,4 @@ fix = false
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "B", "UP", "I"]
+

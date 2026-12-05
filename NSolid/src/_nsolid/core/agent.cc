@@ -960,7 +960,8 @@ void Agent::StartProfile(const std::string& rid, const void* args_ptr) {
   profiler_ = std::move(profiler);
   profile_request_id_ = rid;
   profile_thread_ = thread_id;
-  args.metadata().SerializeToString(&profile_metadata_);
+  // The request's metadata goes back with the profile; none if it won't serialize.
+  if (!args.metadata().SerializeToString(&profile_metadata_)) profile_metadata_.clear();
   Debug("profile %s: %" PRIu64 " ms, thread %" PRIu64, rid.c_str(), options.duration_ms, thread_id);
 }
 
@@ -997,7 +998,8 @@ void Agent::SendProfile(const std::map<uint64_t, std::string>& thread_names) {
     ga::Asset asset;
     Common(asset.mutable_common(), profile_request_id_, "profile");
     asset.set_thread_id(profile_thread_);
-    if (at == 0) asset.mutable_metadata()->ParseFromString(profile_metadata_);
+    if (at == 0 && !asset.mutable_metadata()->ParseFromString(profile_metadata_))
+      asset.clear_metadata();
     asset.set_data(json.substr(at, kAssetChunk));
     if (at + kAssetChunk >= json.size()) {
       asset.set_complete(true);

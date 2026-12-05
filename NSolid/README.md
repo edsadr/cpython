@@ -217,15 +217,31 @@ Python first calls it or at exit. The parent's agent goes on.
 
 ## Building from source
 
-The wheel builds gRPC, protobuf and abseil from source at N|Solid's versions
-(`cmake/deps.cmake`) and links them in statically. That takes a while the
-first time. For development, build against the system's instead:
+The agent links gRPC, protobuf and abseil in statically, at N|Solid's
+versions (`cmake/deps-source.cmake`), with hidden symbols, so it never
+clashes with the grpcio or protobuf wheels in the same process. Where they
+come from is `NSOLID_DEPS` (`cmake/deps.cmake`):
 
-```sh
-sudo apt install libgrpc++-dev protobuf-compiler-grpc cmake
-pip install -C cmake.define.NSOLID_DEPS=system ".[test]"
-pytest
-```
+- `bundled`, the default: built from source as part of the agent's build,
+  only what the agent links. It takes a while the first time.
+- `prefix`: built once and installed into a prefix, which every Python
+  version's build then uses. The wheels are built this way, once per
+  platform:
+
+  ```sh
+  tools/build-deps.sh /opt/nsolid-deps
+  NSOLID_DEPS=prefix NSOLID_DEPS_PREFIX=/opt/nsolid-deps pip wheel .
+  ```
+
+- `system`: the machine's own, for development only:
+
+  ```sh
+  sudo apt install libgrpc++-dev protobuf-compiler-grpc cmake
+  pip install -C cmake.define.NSOLID_DEPS=system ".[test]"
+  pytest
+  ```
+
+CMake 3.28 or later builds it.
 
 `proto/` is the N|Solid Console's protocol, copied unchanged
 (`proto/README.md`).
