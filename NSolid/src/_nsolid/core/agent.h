@@ -1,0 +1,178 @@
+// The agent: its I/O thread (T1), the gRPC channel to the Console, the
+// Command stream and every export.
+//
+// T1 never attaches a Python thread state. Whatever needs the interpreter
+// (the package inventory, source code) goes to the Python worker (T2)
+// through PythonBridge, and comes back to T1 as a posted task. A stuck GIL
+// blocks T2, never T1.
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "core/config.h"
+#include "core/otlp.h"
+#include "core/process.h"
+
+namespace grpcagent {
+class PackagesBody;
+}
+
+namespace nsolid {
+
+// What the interpreter says about itself, read once at start with the GIL.
+struct RuntimeInfo {
+  std::string name = "cpython";
+  std::string version;  // 3.13.1
+  std::vector<std::string> flags;  // free-threaded, jit, debug
+  std::string description;  // sys.version
+  std::string exec_path;
+  std::string main;
+  std::map<std::string, std::string> versions;
+  uint32_t pid = 0;
+};
+
+// What the agent needs from the interpreter. Packages() and SourceCode() run
+// on T2, inside a job given to Post(); the rest from any thread, without the GIL.
+class PythonBridge {
+ public:
+  virtual ~PythonBridge() = default;
+  // Runs job on T2 with a thread state. False if Python takes no more work.
+  virtual bool Post(std::function<void()> job) = 0;
+  virtual bool Packages(grpcagent::PackagesBody* out, std::string* error) = 0;
+  virtual bool SourceCode(const std::string& path, std::string* code, std::string* error) = 0;
+  virtual void ReadGc(GcSample* out) = 0;
+  virtual void ReadGil(GilSample* out) = 0;
+  // Start-up phases: name -> when, on the monotonic clock in nanoseconds.
+  virtual std::map<std::string, uint64_t> StartupMarks() = 0;
+};
+
+struct ExitInfo {
+  int code = 0;
+  std::string signal;  // SIGTERM, SIGINT...; empty for a normal exit
+  std::string error_message;
+  std::string error_stack;
+};
+
+struct AgentStatus {
+  bool connected = false;  // the Command stream is open
+  uint64_t sessions = 0;   // Command streams opened
+  uint64_t commands = 0;
+  uint64_t exports_ok = 0;
+  uint64_t exports_failed = 0;
+  uint64_t metrics_exports = 0;
+};
+
+class Agent {
+ public:
+  // id is a new random one unless given: a parent process keeps its id
+  // across a fork, while the child takes a new one.
+  static std::unique_ptr<Agent> Create(Config config, RuntimeInfo runtime, PythonBridge* bridge,
+                                       std::string* error, std::string id = "");
+  const RuntimeInfo& runtime() const { return runtime_; }
+  ~Agent();
+
+  void Start();
+  // Cancels every call and joins T1. Safe to call more than once.
+  void Stop();
+
+  const std::string& id() const { return id_; }
+  Config config() const;
+  bool Patch(const nsolid::Patch& patch, std::string* error);
+  AgentStatus status() const;
+
+  // Sends the exit event and waits up to timeout for the Console to take it.
+  // Call without the GIL.
+  void Exit(const ExitInfo& exit, std::chrono::milliseconds timeout);
+
+  // Runs fn on T1. False once the agent is stopping.
+  bool Post(std::function<void()> fn);
+
+ private:
+  class CommandStream;
+  struct Call;
+  template <typename Resp>
+  struct UnaryCall;
+  template <typename Msg>
+  struct StreamCall;
+  struct Timer {
+    uint64_t at_ns;
+    uint64_t id;
+    std::function<void()> fn;
+  };
+
+  Agent(Config config, RuntimeInfo runtime, PythonBridge* bridge, std::string id);
+
+  void Loop();
+  bool Connect(std::string* error);
+  void OpenCommandStream();
+  void OnStreamStarted();
+  void OnStreamDone(int code, const std::string& message);
+  void OnCommand(const void* request);  // a grpcagent::CommandRequest
+  void OnConfigChanged();
+  void ScheduleMetrics();
+  void CollectMetrics();
+  void SendMetrics();
+
+  uint64_t AddTimer(uint64_t delay_ms, std::function<void()> fn);
+  void CancelTimer(uint64_t id);
+  void RunDueTimers();
+
+  void ForgetCall(Call* call);
+  void Track(Call* call);
+  void AddMetadata(void* context) const;  // a grpc::ClientContext
+
+  const std::string id_;
+  const RuntimeInfo runtime_;
+  PythonBridge* const bridge_;
+  HostInfo host_;
+
+  mutable std::mutex config_mu_;
+  Config config_;
+
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+  std::thread thread_;
+
+  // T1's own state.
+  std::vector<Timer> timers_;
+  uint64_t next_timer_id_ = 1;
+  uint64_t metrics_timer_ = 0;
+  uint64_t reconnect_timer_ = 0;
+  uint64_t retry_interval_ms_ = 500;
+  int auth_failures_ = 0;
+  bool stopping_ = false;
+  bool cq_shut_ = false;
+  bool exited_ = false;
+  CommandStream* stream_ = nullptr;
+  std::vector<Call*> calls_;
+  ProcessSample prev_sample_{};
+  bool have_prev_ = false;
+  uint64_t start_unix_ns_ = 0;
+  uint64_t cur_interval_ = 0;
+  std::string cur_endpoint_;
+
+  // Posted tasks.
+  std::mutex post_mu_;
+  std::vector<std::function<void()>> posted_;
+  bool wake_pending_ = false;
+  bool closed_ = false;
+
+  std::atomic<bool> connected_{false};
+  std::atomic<uint64_t> sessions_{0}, commands_{0}, exports_ok_{0}, exports_failed_{0},
+      metrics_exports_{0};
+  std::once_flag stop_once_;
+};
+
+std::string NewAgentId();
+
+}  // namespace nsolid

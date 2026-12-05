@@ -1,0 +1,58 @@
+[build-system]
+requires = ["scikit-build-core>=0.10"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "nsolid"
+version = "0.1.0.dev0"
+description = "The N|Solid agent for Python: metrics, profiles and events for the N|Solid Console"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "NodeSource", email = "support@nodesource.com" }]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Programming Language :: C++",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Topic :: System :: Monitoring",
+]
+
+[project.urls]
+Homepage = "https://nodesource.com/products/nsolid"
+
+[project.scripts]
+nsolid-run = "nsolid.cli:main"
+
+[project.optional-dependencies]
+test = ["pytest>=8", "grpcio>=1.60", "protobuf>=4.25"]
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.version = ">=3.24"
+build-dir = "build/{wheel_tag}"
+wheel.packages = ["python/nsolid"]
+# The dependencies are built from source at N|Solid's versions (cmake/deps.cmake).
+# For development against the system's gRPC and protobuf:
+#   pip install -C cmake.define.NSOLID_DEPS=system .
+cmake.define.NSOLID_DEPS = "bundled"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+# The agent's own style, not CPython's (the fork's root .ruff.toml).
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+fix = false
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "I"]

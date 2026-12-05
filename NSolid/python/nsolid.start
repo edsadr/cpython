@@ -1,0 +1,4 @@
+# Python 3.15+ (PEP 829) runs this entry point at start, and ignores the
+# import line in nsolid.pth beside it; older versions run that line instead.
+# Either way the agent starts only when NSOLID_GRPC or NSOLID_SAAS is set.
+nsolid._bootstrap:maybe_start

@@ -57,10 +57,16 @@ are.
   the hooks.
 - `Tools/c-analyzer/cpython/ignored.tsv`: the hooks' globals, which are
   process-wide and read and written atomically.
+- `NSolid/`: N|Solid's agent for Python, the `_nsolid` extension and the
+  `nsolid` package. CPython's own build doesn't read this directory. It
+  builds on its own into a wheel for upstream CPython 3.12 and later, and
+  the agent finds the hooks above at run time when it runs on this build.
+  Unlike the rest of the fork, it is under the MIT license
+  (`NSolid/LICENSE`). `NSolid/README.md` describes it.
 
 ## Building and testing
 
-As upstream's:
+The interpreter, as upstream's:
 
 ```sh
 ./configure --with-pydebug
@@ -69,3 +75,23 @@ make test TESTOPTS="test_embed test_capi test_sys"
 ```
 
 `NSOLID_TESTS` in `.github/workflows/nsolid.yml` lists the tests CI runs.
+
+The agent, against the system's gRPC and protobuf for development (the
+wheels build their own, at N|Solid's versions):
+
+```sh
+cd NSolid
+pip install -C cmake.define.NSOLID_DEPS=system ".[test]"
+pytest
+```
+
+And on this build, which has no grpcio for the mock Console: build the agent
+for it, then run the tests from another Python (3.12 or later, with the test
+extras) and let them start this one:
+
+```sh
+cmake -S NSolid -B build-agent -DNSOLID_DEPS=system -DPython_EXECUTABLE=$PWD/python
+cmake --build build-agent -j
+NSOLID_TEST_PYTHON=$PWD/python NSOLID_TEST_PYTHONPATH=$PWD/build-agent:$PWD/NSolid/python \
+  python3 -m pytest NSolid/tests
+```

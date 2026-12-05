@@ -1,0 +1,581 @@
+// _nsolid: the native half of N|Solid's agent for Python.
+//
+// The Python package (python/nsolid) reads the configuration and starts the
+// agent through start(); the NodeSource CPython build calls _start() itself
+// before importing site. Everything here runs with the GIL unless it says
+// otherwise.
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+
+#include <grpc/grpc.h>
+
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "core/agent.h"
+#include "core/log.h"
+#include "core/process.h"
+#include "packages.pb.h"
+#include "py/attach.h"
+#include "py/gc.h"
+#include "py/hooks.h"
+#include "py/worker.h"
+
+namespace {
+
+using nsolid::Agent;
+using nsolid::Config;
+using nsolid::ExitInfo;
+using nsolid::PatchValue;
+
+// Exits wait this long for the Console to take the exit event.
+constexpr auto kExitTimeout = std::chrono::milliseconds(2000);
+
+std::string Utf8(PyObject* o) {
+  if (o == nullptr || !PyUnicode_Check(o)) return {};
+  Py_ssize_t n = 0;
+  const char* s = PyUnicode_AsUTF8AndSize(o, &n);
+  if (s == nullptr) {
+    PyErr_Clear();
+    return {};
+  }
+  return std::string(s, n);
+}
+
+// The current exception as "Type: message", cleared.
+std::string TakeError() {
+  PyObject* exc = PyErr_GetRaisedException();
+  if (exc == nullptr) return "unknown error";
+  std::string out = Py_TYPE(exc)->tp_name;
+  PyObject* s = PyObject_Str(exc);
+  if (s != nullptr) {
+    std::string msg = Utf8(s);
+    if (!msg.empty()) out += ": " + msg;
+    Py_DECREF(s);
+  }
+  PyErr_Clear();
+  Py_DECREF(exc);
+  return out;
+}
+
+bool ToPatchValue(PyObject* v, PatchValue* out) {
+  if (v == Py_None) {
+    *out = std::monostate{};
+  } else if (PyBool_Check(v)) {
+    *out = v == Py_True;
+  } else if (PyLong_Check(v)) {
+    long long n = PyLong_AsLongLong(v);
+    if (n == -1 && PyErr_Occurred()) return false;
+    *out = static_cast<int64_t>(n);
+  } else if (PyFloat_Check(v)) {
+    *out = PyFloat_AsDouble(v);
+  } else if (PyUnicode_Check(v)) {
+    *out = Utf8(v);
+  } else if (PyList_Check(v) || PyTuple_Check(v)) {
+    std::vector<std::string> items;
+    PyObject* seq = PySequence_Fast(v, "");
+    if (seq == nullptr) return false;
+    for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); i++) {
+      PyObject* item = PySequence_Fast_GET_ITEM(seq, i);
+      if (!PyUnicode_Check(item)) {
+        Py_DECREF(seq);
+        PyErr_SetString(PyExc_TypeError, "lists in the configuration hold strings");
+        return false;
+      }
+      items.push_back(Utf8(item));
+    }
+    Py_DECREF(seq);
+    *out = std::move(items);
+  } else {
+    PyErr_Format(PyExc_TypeError, "unsupported configuration value of type %s",
+                 Py_TYPE(v)->tp_name);
+    return false;
+  }
+  return true;
+}
+
+bool ToPatch(PyObject* dict, nsolid::Patch* out) {
+  if (!PyDict_Check(dict)) {
+    PyErr_SetString(PyExc_TypeError, "the configuration is a dict");
+    return false;
+  }
+  PyObject *key, *value;
+  Py_ssize_t pos = 0;
+  while (PyDict_Next(dict, &pos, &key, &value)) {
+    if (!PyUnicode_Check(key)) {
+      PyErr_SetString(PyExc_TypeError, "configuration keys are strings");
+      return false;
+    }
+    PatchValue v;
+    if (!ToPatchValue(value, &v)) return false;
+    out->emplace_back(Utf8(key), std::move(v));
+  }
+  return true;
+}
+
+std::vector<std::string> StringList(PyObject* o) {
+  std::vector<std::string> out;
+  if (o == nullptr || !(PyList_Check(o) || PyTuple_Check(o))) return out;
+  PyObject* seq = PySequence_Fast(o, "");
+  if (seq == nullptr) {
+    PyErr_Clear();
+    return out;
+  }
+  for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); i++) {
+    PyObject* item = PySequence_Fast_GET_ITEM(seq, i);
+    if (PyUnicode_Check(item)) out.push_back(Utf8(item));
+  }
+  Py_DECREF(seq);
+  return out;
+}
+
+std::string DictStr(PyObject* d, const char* key) {
+  return Utf8(PyDict_GetItemString(d, key));  // borrowed
+}
+
+// What the agent asks of the interpreter.
+class Bridge : public nsolid::PythonBridge {
+ public:
+  void SetProvider(PyObject* provider) {
+    Py_XINCREF(provider);
+    Py_XSETREF(provider_, provider);
+  }
+
+  void StartWorker() { worker_.Start(); }
+
+  // Without the GIL.
+  void StopWorker() { worker_.Stop(); }
+
+  // With the GIL, after StopWorker().
+  void Release() { Py_CLEAR(provider_); }
+
+  void Mark(const std::string& name) {
+    std::lock_guard<std::mutex> lock(mu_);
+    marks_.emplace(name, nsolid::MonotonicNs());
+  }
+
+  bool Post(std::function<void()> job) override { return worker_.Post(std::move(job)); }
+
+  bool Packages(grpcagent::PackagesBody* out, std::string* error) override {
+    if (provider_ == nullptr) {
+      *error = "no package provider";
+      return false;
+    }
+    PyObject* list = PyObject_CallMethod(provider_, "packages", nullptr);
+    if (list == nullptr) {
+      *error = TakeError();
+      return false;
+    }
+    PyObject* seq = PySequence_Fast(list, "packages() returns a list");
+    Py_DECREF(list);
+    if (seq == nullptr) {
+      *error = TakeError();
+      return false;
+    }
+    for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); i++) {
+      PyObject* d = PySequence_Fast_GET_ITEM(seq, i);
+      if (!PyDict_Check(d)) continue;
+      auto* p = out->add_packages();
+      p->set_path(DictStr(d, "path"));
+      p->set_name(DictStr(d, "name"));
+      p->set_version(DictStr(d, "version"));
+      p->set_main(DictStr(d, "main"));
+      for (auto& s : StringList(PyDict_GetItemString(d, "dependencies"))) p->add_dependencies(s);
+      p->set_required(PyObject_IsTrue(PyDict_GetItemString(d, "required") ?: Py_False) == 1);
+      p->set_ecosystem(DictStr(d, "ecosystem"));
+      for (auto& s : StringList(PyDict_GetItemString(d, "dependencyNames")))
+        p->add_dependencynames(s);
+      for (auto& s : StringList(PyDict_GetItemString(d, "modules"))) p->add_modules(s);
+    }
+    Py_DECREF(seq);
+    return true;
+  }
+
+  bool SourceCode(const std::string& path, std::string* code, std::string* error) override {
+    if (provider_ == nullptr) {
+      *error = "no source provider";
+      return false;
+    }
+    PyObject* r = PyObject_CallMethod(provider_, "source_code", "s#", path.data(),
+                                      static_cast<Py_ssize_t>(path.size()));
+    if (r == nullptr) {
+      *error = TakeError();
+      return false;
+    }
+    bool ok = false;
+    if (PyBytes_Check(r)) {
+      code->assign(PyBytes_AS_STRING(r), PyBytes_GET_SIZE(r));
+      ok = true;
+    } else if (r == Py_None) {
+      *error = "not a source file this process loaded";
+    } else {
+      *error = "source_code() returns bytes or None";
+    }
+    Py_DECREF(r);
+    return ok;
+  }
+
+  void ReadGc(nsolid::GcSample* out) override { nsolid::py::ReadGc(out); }
+  void ReadGil(nsolid::GilSample* out) override { nsolid::py::ReadGil(out); }
+
+  std::map<std::string, uint64_t> StartupMarks() override {
+    auto marks = nsolid::py::StartupMarks();
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto& [k, v] : marks_) marks.emplace(k, v);
+    return marks;
+  }
+
+ private:
+  nsolid::py::Worker worker_;
+  PyObject* provider_ = nullptr;  // touched only with a thread state
+  std::mutex mu_;
+  std::map<std::string, uint64_t> marks_;
+};
+
+struct State {
+  std::mutex mu;
+  std::unique_ptr<Agent> agent;
+  Bridge bridge;
+  ExitInfo exit_error;
+  bool have_exit_error = false;
+  // Across a fork: the agent stopped before it, to start again after.
+  bool forking = false;
+  Config fork_config;
+  nsolid::RuntimeInfo fork_runtime;
+  std::string fork_id;
+};
+
+State& S() {
+  static State* s = new State;  // never destroyed: threads may outlive module teardown
+  return *s;
+}
+
+// Shuts the agent down: the exit event first if exit is set. With the GIL.
+void Shutdown(const ExitInfo* exit) {
+  std::unique_ptr<Agent> agent;
+  {
+    std::lock_guard<std::mutex> lock(S().mu);
+    agent = std::move(S().agent);
+  }
+  if (!agent) return;
+  nsolid::py::CloseGate();
+  nsolid::py::RemoveGcCallback();
+  nsolid::py::EnableGilStats(false);
+  nsolid::py::ClearCallbacks();
+  Py_BEGIN_ALLOW_THREADS
+  // The worker may be waiting for the GIL this thread just let go of.
+  S().bridge.StopWorker();
+  if (exit != nullptr) agent->Exit(*exit, kExitTimeout);
+  agent->Stop();
+  agent.reset();
+  Py_END_ALLOW_THREADS
+  S().bridge.Release();
+}
+
+ExitInfo ExitWith(bool has_code, int code) {
+  ExitInfo info;
+  {
+    std::lock_guard<std::mutex> lock(S().mu);
+    if (S().have_exit_error) info = S().exit_error;
+  }
+  // A signal's exit keeps its number; otherwise the build's code wins.
+  if (has_code && info.signal.empty()) info.code = code;
+  return info;
+}
+
+// The NodeSource build calls this once the main interpreter finalizes.
+void OnFinalize(int has_exit_code, int exit_code) {
+  ExitInfo info = ExitWith(has_exit_code != 0, exit_code);
+  Shutdown(&info);
+}
+
+// The NodeSource build calls this on a fatal error, after Python's report.
+// Anything here must be async-signal-safe; the crash record comes later.
+void OnFatalError(int fd, const char* msg) {}
+
+// Starts an agent and makes it the process's. With the GIL.
+bool Launch(Config config, nsolid::RuntimeInfo runtime, const std::string& id,
+            std::string* error) {
+  auto agent = Agent::Create(std::move(config), std::move(runtime), &S().bridge, error, id);
+  if (!agent) return false;
+  nsolid::py::InitAttach();
+  S().bridge.StartWorker();
+  agent->Start();
+  std::lock_guard<std::mutex> lock(S().mu);
+  S().agent = std::move(agent);
+  return true;
+}
+
+PyObject* Start(PyObject*, PyObject* args) {
+  PyObject *config_dict, *runtime_dict, *provider;
+  if (!PyArg_ParseTuple(args, "O!O!O", &PyDict_Type, &config_dict, &PyDict_Type, &runtime_dict,
+                        &provider))
+    return nullptr;
+  {
+    std::lock_guard<std::mutex> lock(S().mu);
+    if (S().agent) return PyUnicode_FromString(S().agent->id().c_str());
+  }
+  nsolid::Patch patch;
+  if (!ToPatch(config_dict, &patch)) return nullptr;
+  Config config;
+  std::string error;
+  if (!nsolid::ApplyPatch(&config, patch, &error)) {
+    PyErr_SetString(PyExc_ValueError, error.c_str());
+    return nullptr;
+  }
+  nsolid::RuntimeInfo runtime;
+  runtime.name = DictStr(runtime_dict, "name");
+  runtime.version = DictStr(runtime_dict, "version");
+  runtime.flags = StringList(PyDict_GetItemString(runtime_dict, "flags"));
+  runtime.description = DictStr(runtime_dict, "description");
+  runtime.exec_path = DictStr(runtime_dict, "exec_path");
+  runtime.main = DictStr(runtime_dict, "main");
+  if (PyObject* versions = PyDict_GetItemString(runtime_dict, "versions");
+      versions && PyDict_Check(versions)) {
+    PyObject *k, *v;
+    Py_ssize_t pos = 0;
+    while (PyDict_Next(versions, &pos, &k, &v)) runtime.versions[Utf8(k)] = Utf8(v);
+  }
+  runtime.pid = static_cast<uint32_t>(getpid());
+
+  S().bridge.SetProvider(provider);
+  S().bridge.Mark("agent_started");
+  if (!Launch(std::move(config), std::move(runtime), "", &error)) {
+    PyErr_SetString(PyExc_ValueError, error.c_str());
+    return nullptr;
+  }
+  if (!nsolid::py::InstallGcCallback()) PyErr_Clear();
+  if (nsolid::py::FindHooks().present) {
+    nsolid::py::SetCallbacks(OnFinalize, OnFatalError);
+    nsolid::py::EnableGilStats(true);
+  }
+  std::lock_guard<std::mutex> lock(S().mu);
+  nsolid::Debug("agent %s started", S().agent->id().c_str());
+  return PyUnicode_FromString(S().agent->id().c_str());
+}
+
+// os.register_at_fork's before: no thread of the agent's, and none of
+// gRPC's, may run across fork(), or the child inherits locks nobody will
+// release. So the agent stops, and gRPC shuts down whole.
+PyObject* BeforeFork(PyObject*, PyObject*) {
+  std::unique_ptr<Agent> agent;
+  {
+    std::lock_guard<std::mutex> lock(S().mu);
+    if (!S().agent) Py_RETURN_NONE;
+    agent = std::move(S().agent);
+    S().forking = true;
+    S().fork_config = agent->config();
+    S().fork_runtime = agent->runtime();
+    S().fork_id = agent->id();
+  }
+  nsolid::py::CloseGate();
+  Py_BEGIN_ALLOW_THREADS
+  S().bridge.StopWorker();
+  agent->Stop();
+  agent.reset();
+  // Our own hold on gRPC, released last and waited for: its timer and
+  // executor threads end here.
+  grpc_shutdown_blocking();
+  Py_END_ALLOW_THREADS
+  Py_RETURN_NONE;
+}
+
+// Restarts the agent that BeforeFork() stopped: the parent keeps its id,
+// the child is a new process and takes a new one.
+PyObject* AfterFork(bool child) {
+  Config config;
+  nsolid::RuntimeInfo runtime;
+  std::string id;
+  {
+    std::lock_guard<std::mutex> lock(S().mu);
+    if (!S().forking) Py_RETURN_NONE;
+    S().forking = false;
+    config = S().fork_config;
+    runtime = S().fork_runtime;
+    id = child ? "" : S().fork_id;
+    if (child) S().have_exit_error = false;
+  }
+  grpc_init();
+  if (child) {
+    runtime.pid = static_cast<uint32_t>(getpid());
+    S().bridge.Mark("agent_started");
+  }
+  std::string error;
+  if (!Launch(std::move(config), std::move(runtime), id, &error)) {
+    nsolid::Warn("the agent didn't restart after fork(): %s", error.c_str());
+    Py_RETURN_NONE;
+  }
+  std::lock_guard<std::mutex> lock(S().mu);
+  return PyUnicode_FromString(S().agent->id().c_str());
+}
+
+PyObject* AfterForkParent(PyObject*, PyObject*) { return AfterFork(false); }
+PyObject* AfterForkChild(PyObject*, PyObject*) { return AfterFork(true); }
+
+PyObject* Stop(PyObject*, PyObject*) {
+  Shutdown(nullptr);
+  Py_RETURN_NONE;
+}
+
+PyObject* AtExit(PyObject*, PyObject*) {
+  // Upstream CPython: the exit code isn't known here; an uncaught
+  // exception's is (set_exit_error).
+  ExitInfo info = ExitWith(false, 0);
+  Shutdown(&info);
+  Py_RETURN_NONE;
+}
+
+PyObject* SetExitError(PyObject*, PyObject* args, PyObject* kwargs) {
+  static const char* kw[] = {"code", "signal", "message", "stack", nullptr};
+  int code;
+  const char *signal = "", *message = "", *stack = "";
+  if (!PyArg_ParseTupleAndKeywords(args, kwargs, "i|sss", const_cast<char**>(kw), &code, &signal,
+                                   &message, &stack))
+    return nullptr;
+  std::lock_guard<std::mutex> lock(S().mu);
+  S().exit_error = {code, signal, message, stack};
+  S().have_exit_error = true;
+  Py_RETURN_NONE;
+}
+
+PyObject* PatchConfig(PyObject*, PyObject* dict) {
+  nsolid::Patch patch;
+  if (!ToPatch(dict, &patch)) return nullptr;
+  std::string error;
+  Agent* agent;
+  {
+    std::lock_guard<std::mutex> lock(S().mu);
+    agent = S().agent.get();
+    if (agent == nullptr) {
+      PyErr_SetString(PyExc_RuntimeError, "the agent isn't running");
+      return nullptr;
+    }
+    if (!agent->Patch(patch, &error)) {
+      PyErr_SetString(PyExc_ValueError, error.c_str());
+      return nullptr;
+    }
+  }
+  Py_RETURN_NONE;
+}
+
+PyObject* GetConfig(PyObject*, PyObject*) {
+  Config c;
+  {
+    std::lock_guard<std::mutex> lock(S().mu);
+    if (!S().agent) Py_RETURN_NONE;
+    c = S().agent->config();
+  }
+  PyObject* tags = PyList_New(0);
+  for (const auto& t : c.tags) {
+    PyObject* s = PyUnicode_FromString(t.c_str());
+    PyList_Append(tags, s);
+    Py_DECREF(s);
+  }
+  return Py_BuildValue(
+      "{s:s,s:s,s:s,s:s,s:s,s:N,s:K,s:K,s:O,s:O,s:O,s:d,s:O,s:O,s:O}", "app", c.app.c_str(),
+      "appVersion", c.app_version.c_str(), "hostname", c.hostname.c_str(), "env", c.env.c_str(),
+      "grpc", c.grpc.c_str(), "tags", tags, "interval",
+      static_cast<unsigned long long>(c.interval), "blockedLoopThreshold",
+      static_cast<unsigned long long>(c.blocked_loop_threshold), "pauseMetrics",
+      c.pause_metrics ? Py_True : Py_False, "tracingEnabled",
+      c.tracing_enabled ? Py_True : Py_False, "assetsEnabled",
+      c.assets_enabled ? Py_True : Py_False, "traceSampleRate", c.trace_sample_rate,
+      "sourceCodeEnabled", c.source_code_enabled ? Py_True : Py_False, "redactSnapshots",
+      c.redact_snapshots ? Py_True : Py_False, "grpcInsecure",
+      c.grpc_insecure ? Py_True : Py_False);
+}
+
+PyObject* Status(PyObject*, PyObject*) {
+  nsolid::AgentStatus s;
+  std::string id;
+  {
+    std::lock_guard<std::mutex> lock(S().mu);
+    if (!S().agent) Py_RETURN_NONE;
+    s = S().agent->status();
+    id = S().agent->id();
+  }
+  return Py_BuildValue("{s:s,s:O,s:K,s:K,s:K,s:K,s:K}", "id", id.c_str(), "connected",
+                       s.connected ? Py_True : Py_False, "sessions",
+                       static_cast<unsigned long long>(s.sessions), "commands",
+                       static_cast<unsigned long long>(s.commands), "exports_ok",
+                       static_cast<unsigned long long>(s.exports_ok), "exports_failed",
+                       static_cast<unsigned long long>(s.exports_failed), "metrics_exports",
+                       static_cast<unsigned long long>(s.metrics_exports));
+}
+
+PyObject* AgentId(PyObject*, PyObject*) {
+  std::lock_guard<std::mutex> lock(S().mu);
+  if (!S().agent) Py_RETURN_NONE;
+  return PyUnicode_FromString(S().agent->id().c_str());
+}
+
+PyObject* Mark(PyObject*, PyObject* name) {
+  if (!PyUnicode_Check(name)) {
+    PyErr_SetString(PyExc_TypeError, "a mark's name is a string");
+    return nullptr;
+  }
+  S().bridge.Mark(Utf8(name));
+  Py_RETURN_NONE;
+}
+
+PyObject* HooksInfo(PyObject*, PyObject*) {
+  const auto& h = nsolid::py::FindHooks();
+  return Py_BuildValue("{s:O,s:O}", "present", h.present ? Py_True : Py_False, "enabled",
+                       h.enabled ? Py_True : Py_False);
+}
+
+// The NodeSource build calls this before importing site, when -X nsolid or
+// an NSOLID_* variable enables the agent.
+PyObject* InterpreterStart(PyObject*, PyObject*) {
+  PyObject* bootstrap = PyImport_ImportModule("nsolid._bootstrap");
+  if (bootstrap == nullptr) return nullptr;
+  PyObject* r = PyObject_CallMethod(bootstrap, "start_from_interpreter", nullptr);
+  Py_DECREF(bootstrap);
+  return r;
+}
+
+PyMethodDef methods[] = {
+    {"start", Start, METH_VARARGS,
+     "start(config, runtime, provider) -> agent id\n\nStarts the agent once; later calls "
+     "return the running agent's id."},
+    {"stop", Stop, METH_NOARGS, "Stops the agent without an exit event."},
+    {"patch", PatchConfig, METH_O, "Applies a JSON merge patch to the configuration."},
+    {"config", GetConfig, METH_NOARGS, "The configuration, or None when stopped."},
+    {"status", Status, METH_NOARGS, "The connection and its counters, or None when stopped."},
+    {"agent_id", AgentId, METH_NOARGS, "The agent's id, or None when stopped."},
+    {"mark", Mark, METH_O, "Records when a start-up phase began."},
+    {"hooks", HooksInfo, METH_NOARGS, "What the NodeSource CPython build provides."},
+    {"set_exit_error", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(SetExitError)),
+     METH_VARARGS | METH_KEYWORDS,
+     "Records the uncaught exception or signal the process will exit with."},
+    {"_atexit", AtExit, METH_NOARGS, "Sends the exit event and stops the agent."},
+    {"_start", InterpreterStart, METH_NOARGS, "Starts the agent from the interpreter's hook."},
+    {"_before_fork", BeforeFork, METH_NOARGS, "Stops the agent's threads and gRPC's."},
+    {"_after_fork_parent", AfterForkParent, METH_NOARGS,
+     "Restarts the agent with its id; returns it."},
+    {"_after_fork_child", AfterForkChild, METH_NOARGS,
+     "Starts a new agent with a new id; returns it."},
+    {nullptr, nullptr, 0, nullptr},
+};
+
+PyModuleDef_Slot slots[] = {
+    // The agent is per process: only the main interpreter may load it.
+    {Py_mod_multiple_interpreters, Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED},
+    {0, nullptr},
+};
+
+PyModuleDef module_def = {
+    PyModuleDef_HEAD_INIT, "_nsolid", "The native half of N|Solid's agent for Python.", 0,
+    methods, slots, nullptr, nullptr, nullptr,
+};
+
+}  // namespace
+
+extern "C" __attribute__((visibility("default"))) PyObject* PyInit__nsolid(void) {
+  // The module's own hold on gRPC, so that BeforeFork() can wait for gRPC
+  // to shut down; never released otherwise.
+  static std::once_flag once;
+  std::call_once(once, [] { grpc_init(); });
+  return PyModuleDef_Init(&module_def);
+}

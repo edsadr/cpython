@@ -1,0 +1,141 @@
+# N|Solid agent for Python
+
+The N|Solid agent for CPython 3.12 and later. It connects a Python process to
+the N|Solid Console, as the agent built into N|Solid connects a Node.js
+process. The Console then shows the process with its metrics, packages and
+events, and can send it commands.
+
+```sh
+pip install nsolid
+NSOLID_GRPC=console.example.com:443 NSOLID_APPNAME=billing python app.py
+```
+
+Installing the package is enough: the agent starts by itself when
+`NSOLID_GRPC` or `NSOLID_SAAS` is set, and does nothing otherwise. No code
+changes, and no import.
+
+This directory is the agent's source. It lives in NodeSource's CPython fork,
+whose own changes are listed in `NSOLID.md` at the fork's root. The fork
+builds the agent into its interpreter; on upstream CPython, the wheel adds it.
+The agent is MIT-licensed (`LICENSE`); the rest of the fork keeps CPython's
+license.
+
+## What it sends
+
+- **Info**: the app, its version and tags, the host, the process, and the
+  runtime: `cpython`, its version and how it was built (`free-threaded`,
+  `jit`, `debug`, and `nodesource` on NodeSource's build).
+- **Metrics**, every `interval`: CPU, memory, page faults, context switches
+  and load under the names N|Solid's agent uses (`cpuPercent`, `rss`...),
+  and Python's own under OpenTelemetry's names: the garbage collector
+  (`cpython.gc.*`, plus `gcCount`, `gcFullCount` and the pause summary
+  `gcDurUs`), threads and file descriptors. On NodeSource's build, the GIL
+  (`cpython.gil.*`): how often threads take it, wait for it, and for how long.
+- **Packages**: every installed distribution, with its PyPI name, version,
+  requirements and import names, and whether it is loaded.
+- **Start-up times**: when the agent started, and on NodeSource's build when
+  each of the interpreter's start-up phases ended.
+- **Exit**: the exit code (on NodeSource's build; upstream CPython doesn't
+  make it readable), or the uncaught exception and its traceback, or the
+  signal.
+- **Source code** of a module the process loaded, when the Console asks.
+
+CPU profiles, heap profiles and snapshots answer "not available for Python
+yet" until a later release.
+
+## Configuration
+
+The agent reads, in this order (the first wins): the arguments to
+`nsolid.start()`, the environment, `pyproject.toml`'s `[tool.nsolid]` table
+next to the application, then its `[project]` name and version. Names
+follow N|Solid's.
+
+| Variable | `[tool.nsolid]` key | Default | Means |
+| --- | --- | --- | --- |
+| `NSOLID_GRPC` | `grpc` | | The Console's gRPC endpoint, `host:port`. Turns the agent on. |
+| `NSOLID_SAAS` | `saas` | | An ingest token. Turns the agent on, and decides where to connect. |
+| `NSOLID_GRPC_INSECURE` | `grpcInsecure` | `false` | Plaintext instead of TLS. |
+| `NSOLID_GRPC_CERTS` | `grpcCerts` | system's | A CA bundle (PEM) for the Console's certificate. |
+| `NSOLID_GRPC_CLIENT_CERT`, `NSOLID_GRPC_CLIENT_KEY` | `grpcClientCert`, `grpcClientKey` | | A client certificate and its key (PEM files), for mutual TLS. |
+| `NSOLID_APPNAME` (or `NSOLID_APP`) | `app` | `[project]` name, else the script's or module's name | The application's name. |
+| | `appVersion` | `[project]` version | Its version. |
+| `NSOLID_TAGS` | `tags` | | Comma-separated tags. |
+| `NSOLID_HOSTNAME` | `hostname` | the host's name | The host's name, as the Console shows it. |
+| `NSOLID_ENV` | `env` | `prod` | The environment. |
+| `NSOLID_INTERVAL` | `interval` | `5000` | Milliseconds between metrics. |
+| `NSOLID_PAUSE_METRICS` | `pauseMetrics` | `false` | Collect metrics without sending them. |
+| `NSOLID_SOURCE_CODE_ENABLED` | `sourceCodeEnabled` | `true` | Let the Console read loaded modules' source. |
+| `NSOLID_DEBUG` | | | The agent's own debug lines, on stderr. |
+
+`python -E` and `python -I` ignore the environment, so the agent doesn't
+start from it. The Console can change `interval`, `tags`, `pauseMetrics` and
+the rest while the process runs (reconfigure), as it does for N|Solid.
+
+From code:
+
+```python
+import nsolid
+
+nsolid.start(grpc="localhost:47051", grpcInsecure=True, app="billing")
+nsolid.update_config(tags=["canary"])   # a JSON merge patch; None resets a key
+nsolid.status()                         # {"connected": True, ...}
+```
+
+## How it works
+
+The agent's core is C++, on gRPC and protobuf at the versions N|Solid uses,
+linked into the extension module `_nsolid` with nothing exported but
+`PyInit__nsolid`. It runs on two threads of its own, neither of them a
+`threading.Thread`:
+
+- **T1**, the I/O thread, holds the connection to the Console: the Command
+  stream, every export, the metrics timer. It never attaches a Python thread
+  state, so a stuck GIL never stops it.
+- **T2**, the Python worker, attaches to the interpreter only to run what
+  needs it (the package inventory, source code), then detaches.
+
+At exit the agent sends the exit event and waits up to two seconds for the
+Console to take it. On upstream CPython it runs from an `atexit` callback; on
+NodeSource's build, from the interpreter's finalize hook, which also gives it
+the exit code.
+
+`nsolid.pth` starts the agent on Python 3.12 to 3.14; on 3.15 and later
+`nsolid.start` does (PEP 829), and the `.pth` file's import line is ignored.
+NodeSource's build starts the agent itself, before `site`, when `_nsolid` is
+importable by then (bundled with the interpreter, or on `PYTHONPATH`). With
+the wheel in site-packages only, it first says it found no `_nsolid` module;
+`site` then starts the agent as on upstream CPython.
+
+Forking servers such as gunicorn and uWSGI fork after the agent started. No
+thread may run across `fork()`, so just before it the agent stops its two
+threads and shuts gRPC down. Just after, the parent's agent reconnects with
+the same id, and the child starts its own agent, with a new id: to the
+Console, each worker is a process of its own, as each of N|Solid's cluster
+workers is. A child that only `exec`s (`subprocess`) runs neither.
+
+## Building from source
+
+The wheel builds gRPC, protobuf and abseil from source at N|Solid's versions
+(`cmake/deps.cmake`) and links them in statically. That takes a while the
+first time. For development, build against the system's instead:
+
+```sh
+sudo apt install libgrpc++-dev protobuf-compiler-grpc cmake
+pip install -C cmake.define.NSOLID_DEPS=system ".[test]"
+pytest
+```
+
+`proto/` is the N|Solid Console's protocol, copied unchanged
+(`proto/README.md`).
+
+## Tests
+
+`tests/mock_console` is a mock Console: a gRPC server built from `proto/`
+that records what the agent sends and sends it commands.
+`tests/conformance` starts Python processes with the agent against it, one
+behavior per test, each naming the N|Solid agent test it mirrors.
+
+The processes run pytest's own Python, with the installed wheel. To test a
+build tree instead, set `NSOLID_TEST_PYTHONPATH` to the build directory and
+`python/`; to test another interpreter, such as NodeSource's build, which has
+no grpcio, set `NSOLID_TEST_PYTHON` to it (`NSOLID.md` at the fork's root).

@@ -1,0 +1,1 @@
+import os, sys; exec("if not sys.flags.ignore_environment and (os.environ.get('NSOLID_GRPC') or os.environ.get('NSOLID_SAAS')):\n import nsolid._bootstrap as b; b.maybe_start()")

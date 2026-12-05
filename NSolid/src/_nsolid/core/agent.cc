@@ -1,0 +1,742 @@
+#include "core/agent.h"
+
+#include <grpcpp/alarm.h>
+#include <grpcpp/grpcpp.h>
+
+#include <algorithm>
+#include <cinttypes>
+#include <random>
+
+#include "core/channel.h"
+#include "core/log.h"
+#include "nsolid_service.grpc.pb.h"
+#include "opentelemetry/proto/collector/metrics/v1/metrics_service.grpc.pb.h"
+
+namespace nsolid {
+
+namespace ga = grpcagent;
+namespace otlp_metrics = opentelemetry::proto::collector::metrics::v1;
+
+namespace {
+
+// After this many UNAUTHENTICATED endings in a row the agent gives up, as
+// N|Solid's agent does.
+constexpr int kMaxAuthFailures = 20;
+constexpr uint64_t kRetryInitialMs = 500;
+constexpr uint64_t kRetryMaxMs = 60000;
+constexpr auto kExportDeadline = std::chrono::seconds(30);
+// Assets go in messages just under gRPC's usual 4 MiB.
+constexpr size_t kAssetChunk = 64 * 1024;
+
+// A pending operation on the completion queue; the tag is the object.
+struct Op {
+  virtual ~Op() = default;
+  virtual void Done(bool ok) = 0;
+};
+
+struct FnOp : Op {
+  std::function<void(bool)> fn;
+  void Done(bool ok) override { fn(ok); }
+};
+
+void Now(ga::Time* t) {
+  uint64_t ns = UnixNs();
+  t->set_seconds(ns / 1000000000ull);
+  t->set_nanoseconds(ns % 1000000000ull);
+}
+
+void Common(ga::CommonResponse* c, const std::string& request_id, const std::string& command) {
+  c->set_requestid(request_id);
+  c->set_command(command);
+  Now(c->mutable_recorded());
+}
+
+gpr_timespec After(uint64_t ms) {
+  return gpr_time_add(gpr_now(GPR_CLOCK_MONOTONIC),
+                      gpr_time_from_millis(static_cast<int64_t>(ms), GPR_TIMESPAN));
+}
+
+}  // namespace
+
+std::string NewAgentId() {
+  std::random_device rd;
+  std::uniform_int_distribution<int> nibble(0, 15);
+  std::string id(40, '0');
+  for (auto& ch : id) ch = "0123456789abcdef"[nibble(rd)];
+  return id;
+}
+
+struct Agent::Impl {
+  grpc::CompletionQueue cq;
+  std::shared_ptr<grpc::Channel> channel;
+  std::unique_ptr<ga::NSolidService::Stub> nsolid;
+  std::unique_ptr<otlp_metrics::MetricsService::Stub> metrics;
+  Endpoint endpoint;
+  grpc::Alarm wake;
+  FnOp wake_op;
+  opentelemetry::proto::metrics::v1::ResourceMetrics last_metrics;
+  bool have_metrics = false;
+};
+
+// Every RPC but the Command stream: tracked, so Stop() can cancel it.
+struct Agent::Call : Op {
+  explicit Call(Agent* a) : agent(a) {
+    a->AddMetadata(&ctx);
+    ctx.set_deadline(std::chrono::system_clock::now() + kExportDeadline);
+  }
+  Agent* agent;
+  grpc::ClientContext ctx;
+  grpc::Status status;
+};
+
+template <typename Resp>
+struct Agent::UnaryCall : Agent::Call {
+  using Call::Call;
+  Resp resp;
+  std::unique_ptr<grpc::ClientAsyncResponseReader<Resp>> rpc;
+  std::function<void(const grpc::Status&)> done;
+  void Done(bool ok) override {
+    if (status.ok()) {
+      agent->exports_ok_++;
+    } else {
+      agent->exports_failed_++;
+      Debug("export failed: %d %s", static_cast<int>(status.error_code()),
+            status.error_message().c_str());
+    }
+    if (done) done(status);
+    agent->ForgetCall(this);
+    delete this;
+  }
+};
+
+// A client stream: every message written in turn, then the reply.
+template <typename Msg>
+struct Agent::StreamCall : Agent::Call {
+  using Call::Call;
+  enum class State { kStarting, kWriting, kClosing, kFinishing } state = State::kStarting;
+  ga::EventResponse resp;
+  std::unique_ptr<grpc::ClientAsyncWriter<Msg>> rpc;
+  std::vector<Msg> messages;
+  size_t next = 0;
+  std::function<void(const grpc::Status&)> done;
+
+  void Done(bool ok) override {
+    switch (state) {
+      case State::kStarting:
+      case State::kWriting:
+        if (ok && next < messages.size()) {
+          state = State::kWriting;
+          rpc->Write(messages[next++], this);
+          return;
+        }
+        if (ok) {
+          state = State::kClosing;
+          rpc->WritesDone(this);
+          return;
+        }
+        [[fallthrough]];
+      case State::kClosing:
+        state = State::kFinishing;
+        rpc->Finish(&status, this);
+        return;
+      case State::kFinishing:
+        if (status.ok()) {
+          agent->exports_ok_++;
+        } else {
+          agent->exports_failed_++;
+          Debug("stream export failed: %d %s", static_cast<int>(status.error_code()),
+                status.error_message().c_str());
+        }
+        if (done) done(status);
+        agent->ForgetCall(this);
+        delete this;
+        return;
+    }
+  }
+};
+
+class Agent::CommandStream {
+ public:
+  explicit CommandStream(Agent* agent) : a_(agent) {
+    agent->AddMetadata(&ctx_);
+    start_op_.fn = [this](bool ok) { OnStarted(ok); };
+    read_op_.fn = [this](bool ok) { OnRead(ok); };
+    write_op_.fn = [this](bool ok) { OnWritten(ok); };
+    finish_op_.fn = [this](bool ok) { OnFinished(); };
+  }
+
+  void Start() {
+    rw_ = a_->impl_->nsolid->PrepareAsyncCommand(&ctx_, &a_->impl_->cq);
+    rw_->StartCall(&start_op_);
+  }
+
+  void Cancel() { ctx_.TryCancel(); }
+  uint64_t established_ns() const { return established_ns_; }
+
+ private:
+  void OnStarted(bool ok) {
+    if (!ok) return Finish();
+    Read();
+  }
+
+  void Read() { rw_->Read(&incoming_, &read_op_); }
+
+  void OnRead(bool ok) {
+    if (!ok) return Finish();
+    if (established_ns_ == 0) {
+      // The first command proves the stream is live: N|Solid resets its
+      // reconnect state here, not when the call starts.
+      established_ns_ = MonotonicNs();
+      a_->OnStreamStarted();
+    }
+    ga::CommandRequest request;
+    request.Swap(&incoming_);
+    acks_++;
+    MaybeWrite();
+    if (!a_->stopping_) a_->OnCommand(&request);
+    Read();
+  }
+
+  // Each command is acknowledged with an empty CommandResponse.
+  void MaybeWrite() {
+    if (writing_ || acks_ == 0 || finishing_) return;
+    writing_ = true;
+    acks_--;
+    rw_->Write(ack_, &write_op_);
+  }
+
+  void OnWritten(bool ok) {
+    writing_ = false;
+    if (finishing_) return DoFinish();
+    if (ok) MaybeWrite();
+  }
+
+  // Called once the stream can't be read any more.
+  void Finish() {
+    if (finishing_) return;
+    finishing_ = true;
+    if (!writing_) DoFinish();
+  }
+
+  void DoFinish() {
+    if (a_->cq_shut_) return OnFinished();
+    rw_->Finish(&status_, &finish_op_);
+  }
+
+  void OnFinished() {
+    // The agent deletes this stream.
+    a_->OnStreamDone(static_cast<int>(status_.error_code()), status_.error_message());
+  }
+
+  Agent* a_;
+  grpc::ClientContext ctx_;
+  std::unique_ptr<grpc::ClientAsyncReaderWriter<ga::CommandResponse, ga::CommandRequest>> rw_;
+  ga::CommandRequest incoming_;
+  ga::CommandResponse ack_;
+  int acks_ = 0;
+  bool writing_ = false;
+  bool finishing_ = false;
+  grpc::Status status_;
+  uint64_t established_ns_ = 0;
+  FnOp start_op_, read_op_, write_op_, finish_op_;
+};
+
+std::unique_ptr<Agent> Agent::Create(Config config, RuntimeInfo runtime, PythonBridge* bridge,
+                                     std::string* error, std::string id) {
+  Endpoint endpoint;
+  if (!ResolveEndpoint(config, &endpoint, error)) return nullptr;
+  if (id.empty()) id = NewAgentId();
+  std::unique_ptr<Agent> agent(
+      new Agent(std::move(config), std::move(runtime), bridge, std::move(id)));
+  return agent;
+}
+
+Agent::Agent(Config config, RuntimeInfo runtime, PythonBridge* bridge, std::string id)
+    : id_(std::move(id)),
+      runtime_(std::move(runtime)),
+      bridge_(bridge),
+      host_(ReadHostInfo()),
+      config_(std::move(config)),
+      impl_(new Impl) {
+  impl_->wake_op.fn = [this](bool) {
+    std::vector<std::function<void()>> tasks;
+    {
+      std::lock_guard<std::mutex> lock(post_mu_);
+      wake_pending_ = false;
+      tasks.swap(posted_);
+    }
+    for (auto& t : tasks) t();
+  };
+  start_unix_ns_ = host_.process_start_ms * 1000000ull;
+}
+
+Agent::~Agent() { Stop(); }
+
+void Agent::Start() {
+  thread_ = std::thread([this] { Loop(); });
+}
+
+void Agent::Stop() {
+  std::call_once(stop_once_, [this] {
+    if (!thread_.joinable()) return;
+    Post([this] {
+      stopping_ = true;
+      CancelTimer(metrics_timer_);
+      CancelTimer(reconnect_timer_);
+      if (stream_ != nullptr) stream_->Cancel();
+      for (Call* c : calls_) c->ctx.TryCancel();
+      std::lock_guard<std::mutex> lock(post_mu_);
+      closed_ = true;
+    });
+    thread_.join();
+  });
+}
+
+bool Agent::Post(std::function<void()> fn) {
+  std::lock_guard<std::mutex> lock(post_mu_);
+  if (closed_) return false;
+  posted_.push_back(std::move(fn));
+  if (!wake_pending_) {
+    wake_pending_ = true;
+    impl_->wake.Set(&impl_->cq, gpr_now(GPR_CLOCK_MONOTONIC), &impl_->wake_op);
+  }
+  return true;
+}
+
+Config Agent::config() const {
+  std::lock_guard<std::mutex> lock(config_mu_);
+  return config_;
+}
+
+bool Agent::Patch(const nsolid::Patch& patch, std::string* error) {
+  {
+    std::lock_guard<std::mutex> lock(config_mu_);
+    Config next = config_;
+    if (!ApplyPatch(&next, patch, error)) return false;
+    Endpoint endpoint;
+    if (!ResolveEndpoint(next, &endpoint, error)) return false;
+    config_ = std::move(next);
+  }
+  Post([this] { OnConfigChanged(); });
+  return true;
+}
+
+AgentStatus Agent::status() const {
+  AgentStatus s;
+  s.connected = connected_;
+  s.sessions = sessions_;
+  s.commands = commands_;
+  s.exports_ok = exports_ok_;
+  s.exports_failed = exports_failed_;
+  s.metrics_exports = metrics_exports_;
+  return s;
+}
+
+void Agent::AddMetadata(void* context) const {
+  auto* ctx = static_cast<grpc::ClientContext*>(context);
+  ctx->AddMetadata("nsolid-agent-id", id_);
+  ctx->AddMetadata("nsolid-version",
+                   runtime_.name + "-v" + runtime_.version + "-nsolid-v" NSOLID_AGENT_VERSION);
+  if (!impl_->endpoint.saas.empty()) ctx->AddMetadata("nsolid-saas", impl_->endpoint.saas);
+}
+
+void Agent::Track(Call* call) { calls_.push_back(call); }
+
+void Agent::ForgetCall(Call* call) {
+  calls_.erase(std::remove(calls_.begin(), calls_.end(), call), calls_.end());
+}
+
+uint64_t Agent::AddTimer(uint64_t delay_ms, std::function<void()> fn) {
+  uint64_t id = next_timer_id_++;
+  timers_.push_back({MonotonicNs() + delay_ms * 1000000ull, id, std::move(fn)});
+  return id;
+}
+
+void Agent::CancelTimer(uint64_t id) {
+  if (id == 0) return;
+  timers_.erase(std::remove_if(timers_.begin(), timers_.end(),
+                               [id](const Timer& t) { return t.id == id; }),
+                timers_.end());
+}
+
+void Agent::RunDueTimers() {
+  uint64_t now = MonotonicNs();
+  std::vector<Timer> due;
+  for (auto it = timers_.begin(); it != timers_.end();) {
+    if (it->at_ns <= now) {
+      due.push_back(std::move(*it));
+      it = timers_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (auto& t : due) t.fn();
+}
+
+bool Agent::Connect(std::string* error) {
+  Config cfg = config();
+  Endpoint endpoint;
+  if (!ResolveEndpoint(cfg, &endpoint, error)) return false;
+  impl_->endpoint = endpoint;
+  impl_->channel = MakeChannel(endpoint, cfg, "nsolid-python/" NSOLID_AGENT_VERSION);
+  impl_->nsolid = ga::NSolidService::NewStub(impl_->channel);
+  impl_->metrics = otlp_metrics::MetricsService::NewStub(impl_->channel);
+  cur_endpoint_ = endpoint.target + (endpoint.tls ? "/tls" : "/plain") + endpoint.saas;
+  return true;
+}
+
+void Agent::Loop() {
+  std::string error;
+  if (!Connect(&error)) Warn("%s", error.c_str());
+  cur_interval_ = config().interval;
+  if (SampleProcess(host_, &prev_sample_)) have_prev_ = true;
+  OpenCommandStream();
+  ScheduleMetrics();
+
+  const uint64_t stop_grace_ns = 2000000000ull;
+  uint64_t stop_started = 0;
+  for (;;) {
+    // AsyncNext's deadline is how the timers fire; posted tasks wake it early.
+    uint64_t wait_ms = 1000;
+    if (!timers_.empty()) {
+      uint64_t now = MonotonicNs();
+      uint64_t next = std::min_element(timers_.begin(), timers_.end(),
+                                       [](const Timer& a, const Timer& b) {
+                                         return a.at_ns < b.at_ns;
+                                       })->at_ns;
+      wait_ms = next > now ? std::min<uint64_t>((next - now) / 1000000 + 1, 1000) : 0;
+    }
+    if (stopping_) wait_ms = std::min<uint64_t>(wait_ms, 50);
+    void* tag = nullptr;
+    bool ok = false;
+    auto st = impl_->cq.AsyncNext(&tag, &ok, After(wait_ms));
+    if (st == grpc::CompletionQueue::SHUTDOWN) break;
+    if (st == grpc::CompletionQueue::GOT_EVENT) static_cast<Op*>(tag)->Done(ok);
+    if (!stopping_) RunDueTimers();
+    if (stopping_ && !cq_shut_) {
+      if (stop_started == 0) stop_started = MonotonicNs();
+      bool idle;
+      {
+        std::lock_guard<std::mutex> lock(post_mu_);
+        idle = stream_ == nullptr && calls_.empty() && !wake_pending_;
+      }
+      if (idle || MonotonicNs() - stop_started > stop_grace_ns) {
+        cq_shut_ = true;
+        impl_->wake.Cancel();
+        impl_->cq.Shutdown();
+      }
+    }
+  }
+  connected_ = false;
+}
+
+void Agent::OpenCommandStream() {
+  reconnect_timer_ = 0;
+  if (stopping_ || impl_->nsolid == nullptr) return;
+  stream_ = new CommandStream(this);
+  sessions_++;
+  stream_->Start();
+}
+
+void Agent::OnStreamStarted() {
+  connected_ = true;
+  auth_failures_ = 0;
+  Debug("command stream established");
+}
+
+void Agent::OnStreamDone(int code, const std::string& message) {
+  uint64_t established = stream_ != nullptr ? stream_->established_ns() : 0;
+  delete stream_;
+  stream_ = nullptr;
+  connected_ = false;
+  if (stopping_) return;
+  // A stream that lived a while starts the backoff over.
+  if (established != 0 && MonotonicNs() - established >= kRetryMaxMs * 1000000ull) {
+    retry_interval_ms_ = kRetryInitialMs;
+    auth_failures_ = 0;
+  }
+  if (code == static_cast<int>(grpc::StatusCode::UNAUTHENTICATED) &&
+      ++auth_failures_ >= kMaxAuthFailures) {
+    Warn("%s Unable to authenticate, please verify your token and network connection!",
+         id_.c_str());
+    return;
+  }
+  std::uniform_int_distribution<uint64_t> jitter(0, retry_interval_ms_ / 2);
+  std::random_device rd;
+  uint64_t delay = retry_interval_ms_ - jitter(rd);
+  retry_interval_ms_ = std::min(retry_interval_ms_ * 2, kRetryMaxMs);
+  Debug("command stream closed (%d %s); retrying in %" PRIu64 " ms", code, message.c_str(),
+        delay);
+  reconnect_timer_ = AddTimer(delay, [this] { OpenCommandStream(); });
+}
+
+void Agent::OnConfigChanged() {
+  if (stopping_) return;
+  Config cfg = config();
+  Endpoint endpoint;
+  std::string error;
+  if (ResolveEndpoint(cfg, &endpoint, &error)) {
+    std::string key = endpoint.target + (endpoint.tls ? "/tls" : "/plain") + endpoint.saas;
+    if (key != cur_endpoint_) {
+      Debug("endpoint changed; reconnecting");
+      if (stream_ != nullptr) stream_->Cancel();
+      Connect(&error);
+      retry_interval_ms_ = kRetryInitialMs;
+      if (stream_ == nullptr && reconnect_timer_ == 0) OpenCommandStream();
+    }
+  }
+  if (cfg.interval != cur_interval_) {
+    cur_interval_ = cfg.interval;
+    CancelTimer(metrics_timer_);
+    ScheduleMetrics();
+  }
+}
+
+void Agent::ScheduleMetrics() {
+  metrics_timer_ = AddTimer(cur_interval_, [this] {
+    CollectMetrics();
+    if (!config().pause_metrics) SendMetrics();
+    ScheduleMetrics();
+  });
+}
+
+void Agent::CollectMetrics() {
+  Config cfg = config();
+  ResourceInfo res;
+  res.app = cfg.app;
+  res.app_version = cfg.app_version;
+  res.agent_id = id_;
+  res.hostname = cfg.hostname.empty() ? host_.hostname : cfg.hostname;
+  res.runtime_name = runtime_.name;
+  res.runtime_version = runtime_.version;
+  res.runtime_description = runtime_.description;
+  res.agent_version = NSOLID_AGENT_VERSION;
+  res.pid = runtime_.pid;
+  ProcessSample now;
+  SampleProcess(host_, &now);
+  GcSample gc;
+  bridge_->ReadGc(&gc);
+  GilSample gil;
+  bridge_->ReadGil(&gil);
+  MetricsInput in;
+  in.resource = &res;
+  in.host = &host_;
+  in.now = &now;
+  in.prev = have_prev_ ? &prev_sample_ : nullptr;
+  in.start_unix_ns = start_unix_ns_;
+  in.gc = &gc;
+  in.gil = &gil;
+  in.scope_version = NSOLID_AGENT_VERSION;
+  impl_->last_metrics.Clear();
+  BuildMetrics(in, &impl_->last_metrics);
+  impl_->have_metrics = true;
+  prev_sample_ = now;
+  have_prev_ = true;
+}
+
+void Agent::SendMetrics() {
+  if (stopping_ || impl_->metrics == nullptr || !impl_->have_metrics) return;
+  otlp_metrics::ExportMetricsServiceRequest req;
+  *req.add_resource_metrics() = impl_->last_metrics;
+  auto* call = new UnaryCall<otlp_metrics::ExportMetricsServiceResponse>(this);
+  call->ctx.set_compression_algorithm(GRPC_COMPRESS_GZIP);
+  call->done = [this](const grpc::Status& s) {
+    if (s.ok()) metrics_exports_++;
+  };
+  Track(call);
+  call->rpc = impl_->metrics->PrepareAsyncExport(&call->ctx, req, &impl_->cq);
+  call->rpc->StartCall();
+  call->rpc->Finish(&call->resp, &call->status, call);
+}
+
+void Agent::OnCommand(const void* raw) {
+  const auto& req = *static_cast<const ga::CommandRequest*>(raw);
+  commands_++;
+  const std::string& cmd = req.command();
+  const std::string& rid = req.requestid();
+  Debug("command %s (%s)", cmd.c_str(), rid.c_str());
+
+  auto unary = [this](auto prepare, const auto& message) {
+    auto* call = new UnaryCall<ga::EventResponse>(this);
+    Track(call);
+    call->rpc = prepare(&call->ctx, message);
+    call->rpc->StartCall();
+    call->rpc->Finish(&call->resp, &call->status, call);
+  };
+  ga::NSolidService::Stub* stub = impl_->nsolid.get();
+  grpc::CompletionQueue* cq = &impl_->cq;
+
+  if (cmd == "info") {
+    Config cfg = config();
+    ga::InfoEvent ev;
+    Common(ev.mutable_common(), rid, cmd);
+    auto* b = ev.mutable_body();
+    b->set_app(cfg.app);
+    if (!cfg.app_version.empty()) b->set_appversion(cfg.app_version);
+    b->set_arch(host_.arch);
+    b->set_cpucores(host_.cpu_cores);
+    b->set_cpumodel(host_.cpu_model);
+    b->set_execpath(runtime_.exec_path);
+    b->set_hostname(cfg.hostname.empty() ? host_.hostname : cfg.hostname);
+    b->set_id(id_);
+    b->set_main(runtime_.main);
+    b->set_nodeenv(cfg.env);
+    b->set_pid(runtime_.pid);
+    b->set_platform(host_.platform);
+    b->set_processstart(host_.process_start_ms);
+    for (const auto& t : cfg.tags) b->add_tags(t);
+    b->set_totalmem(host_.total_mem);
+    for (const auto& [k, v] : runtime_.versions) (*b->mutable_versions())[k] = v;
+    (*b->mutable_versions())["nsolid"] = NSOLID_AGENT_VERSION;
+    b->set_runtimename(runtime_.name);
+    b->set_runtimeversion(runtime_.version);
+    for (const auto& f : runtime_.flags) b->add_runtimeflags(f);
+    unary([&](grpc::ClientContext* ctx, const ga::InfoEvent& m) {
+      return stub->PrepareAsyncExportInfo(ctx, m, cq);
+    }, ev);
+  } else if (cmd == "packages") {
+    bool posted = bridge_->Post([this, rid, cmd] {
+      auto ev = std::make_shared<ga::PackagesEvent>();
+      std::string error;
+      if (!bridge_->Packages(ev->mutable_body(), &error)) {
+        ev->mutable_body()->Clear();
+        auto* e = ev->mutable_common()->mutable_error();
+        e->set_code(500);
+        e->set_message(error);
+      }
+      Post([this, ev, rid, cmd] {
+        if (stopping_) return;
+        Common(ev->mutable_common(), rid, cmd);  // keeps the error, if any
+        auto* call = new UnaryCall<ga::EventResponse>(this);
+        Track(call);
+        call->rpc = impl_->nsolid->PrepareAsyncExportPackages(&call->ctx, *ev, &impl_->cq);
+        call->rpc->StartCall();
+        call->rpc->Finish(&call->resp, &call->status, call);
+      });
+    });
+    if (!posted) Debug("packages: Python takes no more work");
+  } else if (cmd == "startup_times") {
+    ga::StartupTimesEvent ev;
+    Common(ev.mutable_common(), rid, cmd);
+    for (const auto& [name, mono] : bridge_->StartupMarks()) {
+      if (mono >= host_.process_start_mono_ns)
+        (*ev.mutable_body())[name] = mono - host_.process_start_mono_ns;
+    }
+    unary([&](grpc::ClientContext* ctx, const ga::StartupTimesEvent& m) {
+      return stub->PrepareAsyncExportStartupTimes(ctx, m, cq);
+    }, ev);
+  } else if (cmd == "reconfigure") {
+    if (req.args().has_reconfigure()) {
+      std::lock_guard<std::mutex> lock(config_mu_);
+      ApplyReconfigure(&config_, req.args().reconfigure());
+    }
+    OnConfigChanged();
+    ga::ReconfigureEvent ev;
+    Common(ev.mutable_common(), rid, cmd);
+    ToReconfigure(config(), ev.mutable_body());
+    // Continuous profiles come in a later release: report what runs.
+    ev.mutable_body()->set_contcpuprofile(false);
+    unary([&](grpc::ClientContext* ctx, const ga::ReconfigureEvent& m) {
+      return stub->PrepareAsyncExportReconfigure(ctx, m, cq);
+    }, ev);
+  } else if (cmd == "metrics") {
+    if (!impl_->have_metrics) CollectMetrics();
+    ga::MetricsEvent ev;
+    Common(ev.mutable_common(), rid, cmd);
+    *ev.mutable_body()->add_resource_metrics() = impl_->last_metrics;
+    unary([&](grpc::ClientContext* ctx, const ga::MetricsEvent& m) {
+      return stub->PrepareAsyncExportMetrics(ctx, m, cq);
+    }, ev);
+  } else if (cmd == "source_code") {
+    const auto& args = req.args().source_code();
+    if (!config().source_code_enabled) {
+      ga::SourceCodeEvent ev;
+      Common(ev.mutable_common(), rid, cmd);
+      ev.mutable_common()->mutable_error()->set_code(404);
+      ev.mutable_common()->mutable_error()->set_message("source code is disabled");
+      ev.set_thread_id(args.thread_id());
+      ev.set_path(args.path());
+      unary([&](grpc::ClientContext* ctx, const ga::SourceCodeEvent& m) {
+        return stub->PrepareAsyncExportSourceCode(ctx, m, cq);
+      }, ev);
+      return;
+    }
+    std::string path = args.path();
+    int64_t thread_id = args.thread_id();
+    bridge_->Post([this, rid, cmd, path, thread_id] {
+      auto ev = std::make_shared<ga::SourceCodeEvent>();
+      ev->set_thread_id(thread_id);
+      ev->set_path(path);
+      std::string code, error;
+      bool ok = bridge_->SourceCode(path, &code, &error);
+      if (ok) ev->set_code(std::move(code));
+      Post([this, ev, rid, cmd, ok, error] {
+        if (stopping_) return;
+        Common(ev->mutable_common(), rid, cmd);
+        if (!ok) {
+          ev->mutable_common()->mutable_error()->set_code(404);
+          ev->mutable_common()->mutable_error()->set_message(error);
+        }
+        auto* call = new UnaryCall<ga::EventResponse>(this);
+        Track(call);
+        call->rpc = impl_->nsolid->PrepareAsyncExportSourceCode(&call->ctx, *ev, &impl_->cq);
+        call->rpc->StartCall();
+        call->rpc->Finish(&call->resp, &call->status, call);
+      });
+    });
+  } else if (cmd == "profile" || cmd == "heap_profile" || cmd == "heap_sampling" ||
+             cmd == "snapshot") {
+    // Not available yet: one Asset carrying the error, as N|Solid replies.
+    ga::Asset asset;
+    Common(asset.mutable_common(), rid, cmd);
+    asset.mutable_common()->mutable_error()->set_code(404);
+    asset.mutable_common()->mutable_error()->set_message(cmd +
+                                                         " is not available for Python yet");
+    asset.set_thread_id(req.args().profile().thread_id());
+    asset.set_complete(true);
+    auto* call = new StreamCall<ga::Asset>(this);
+    Track(call);
+    call->messages.push_back(std::move(asset));
+    call->rpc = stub->PrepareAsyncExportAsset(&call->ctx, &call->resp, cq);
+    call->rpc->StartCall(call);
+  }
+  // Other commands are ignored, as N|Solid's agent ignores what it doesn't know.
+}
+
+void Agent::Exit(const ExitInfo& exit, std::chrono::milliseconds timeout) {
+  struct Waiter {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool done = false;
+  };
+  auto waiter = std::make_shared<Waiter>();
+  auto finish = [waiter] {
+    std::lock_guard<std::mutex> lock(waiter->mu);
+    waiter->done = true;
+    waiter->cv.notify_all();
+  };
+  bool posted = Post([this, exit, finish] {
+    if (exited_ || stopping_ || impl_->nsolid == nullptr) return finish();
+    exited_ = true;
+    CancelTimer(metrics_timer_);
+    ga::ExitEvent ev;
+    Common(ev.mutable_common(), "", "exit");
+    ev.mutable_body()->set_code(exit.code);
+    if (!exit.signal.empty()) ev.mutable_body()->set_signal(exit.signal);
+    if (!exit.error_message.empty() || !exit.error_stack.empty()) {
+      ev.mutable_body()->mutable_error()->set_message(exit.error_message);
+      ev.mutable_body()->mutable_error()->set_stack(exit.error_stack);
+    }
+    auto* call = new UnaryCall<ga::EventResponse>(this);
+    call->done = [finish](const grpc::Status&) { finish(); };
+    Track(call);
+    call->rpc = impl_->nsolid->PrepareAsyncExportExit(&call->ctx, ev, &impl_->cq);
+    call->rpc->StartCall();
+    call->rpc->Finish(&call->resp, &call->status, call);
+  });
+  if (!posted) return;
+  std::unique_lock<std::mutex> lock(waiter->mu);
+  waiter->cv.wait_for(lock, timeout, [&] { return waiter->done; });
+}
+
+}  // namespace nsolid
