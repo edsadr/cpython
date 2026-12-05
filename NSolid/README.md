@@ -14,6 +14,11 @@ Installing the package is enough: the agent starts by itself when
 `NSOLID_GRPC` or `NSOLID_SAAS` is set, and does nothing otherwise. No code
 changes, and no import.
 
+Wheels are built for CPython 3.12 to 3.15 on Linux (manylinux_2_28 and
+musllinux_1_2, x86_64 and aarch64) and, for development, macOS on Apple
+silicon, where the Linux-only parts (crash records, thread states) are off.
+Free-threaded builds aren't supported yet.
+
 This directory is the agent's source. It lives in NodeSource's CPython fork,
 whose own changes are listed in `NSOLID.md` at the fork's root. The fork
 builds the agent into its interpreter; on upstream CPython, the wheel adds it.
@@ -241,7 +246,16 @@ come from is `NSOLID_DEPS` (`cmake/deps.cmake`):
   pytest
   ```
 
-CMake 3.28 or later builds it.
+CMake 3.28 or later builds it. The fork's
+`.github/workflows/nsolid-wheels.yml` builds the wheels with cibuildwheel
+(`[tool.cibuildwheel]` in `pyproject.toml`), checks each in its own
+interpreter (`tests/wheel_check.py`), runs the conformance suite against
+them on Python 3.12 to 3.15 with gunicorn and uWSGI, and compares
+pyperformance with the agent off and on. It also publishes
+`ghcr.io/<owner>/nsolid-python:<branch>`, CPython 3.12 with the agent
+(`docker/Dockerfile`), for the N|Solid Console's end-to-end suite. A tag
+`nsolid-agent-v<version>` publishes the wheels to TestPyPI, a staging index,
+until the fork moves to NodeSource's organization.
 
 `proto/` is the N|Solid Console's protocol, copied unchanged
 (`proto/README.md`).
@@ -259,6 +273,8 @@ The processes run pytest's own Python, with the installed wheel. To test a
 build tree instead, set `NSOLID_TEST_PYTHONPATH` to the build directory and
 `python/`; to test another interpreter, such as NodeSource's build, which has
 no grpcio, set `NSOLID_TEST_PYTHON` to it (`NSOLID.md` at the fork's root).
+The fork's `nsolid.yml` does that on every push: the suite on NodeSource's
+debug build, beside the tests of the build's own changes.
 
 `python -m mock_console` (from `tests/`) runs the mock Console on its own
 and prints its address, for pointing an agent at it by hand.

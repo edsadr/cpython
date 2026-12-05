@@ -66,6 +66,23 @@ jobs:
           ./configure --with-pydebug
           make -j"$(nproc)"
           make test TESTOPTS="$NSOLID_TESTS"
+      # N|Solid's agent (NSolid/) on this build, whose hooks give it the exit
+      # code, finalization and the GIL's numbers: its conformance suite, with
+      # the system's gRPC (the wheels' bundled build is nsolid-wheels.yml's).
+      - name: The agent's tests on this build
+        if: ${{ !matrix.alpine }}
+        run: |
+          sudo apt-get install -yq --no-install-recommends cmake ninja-build \
+            libgrpc++-dev libprotobuf-dev protobuf-compiler-grpc
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install pytest grpcio grpcio-tools protobuf
+          "$RUNNER_TEMP/tools/bin/pip" install --target "$RUNNER_TEMP/otel" opentelemetry-sdk
+          cmake -S NSolid -B "$RUNNER_TEMP/agent" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DPython_EXECUTABLE="$PWD/python" -DNSOLID_DEPS=system
+          cmake --build "$RUNNER_TEMP/agent"
+          export NSOLID_TEST_PYTHON="$PWD/python"
+          export NSOLID_TEST_PYTHONPATH="$RUNNER_TEMP/agent:$PWD/NSolid/python:$RUNNER_TEMP/otel"
+          "$RUNNER_TEMP/tools/bin/python" -m pytest -q -p no:cacheprovider NSolid/tests
       # GitHub runs JavaScript actions in Alpine containers on x64 runners
       # only, so musl builds check out on the runner and build in Docker.
       - name: Build and test (musl)

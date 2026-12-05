@@ -23,8 +23,13 @@ are.
 
 - `.github/workflows/nsolid.yml`: CI for the branches above. It builds a debug
   interpreter on Linux x86_64 and aarch64, with glibc and with musl, and runs
-  the tests the hooks touch. It checks that the public ABI still matches
+  the tests the hooks touch, then, with glibc, the agent's conformance suite
+  on that interpreter. It checks that the public ABI still matches
   `Doc/data/python3.15.abi` and that generated files are up to date.
+- `.github/workflows/nsolid-wheels.yml`: the agent's wheels for upstream
+  CPython 3.12 to 3.15, their tests, the agent's cost measured with
+  pyperformance, and an image for the N|Solid Console's end-to-end suite
+  (`NSolid/README.md`, "Building from source").
 - `NSOLID.md`: this file.
 - `Include/internal/pycore_nsolid.h` and `Python/nsolid_hooks.c`: the hooks.
   The interpreter records when each start-up phase began and the exit code,

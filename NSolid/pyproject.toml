@@ -61,3 +61,27 @@ fix = false
 [tool.ruff.lint]
 select = ["E", "F", "W", "B", "UP", "I"]
 
+# Wheels: cibuildwheel, from .github/workflows/nsolid-wheels.yml at the fork's
+# root. Free-threaded builds (cp314t, cp315t) come later.
+[tool.cibuildwheel]
+build = ["cp312-*", "cp313-*", "cp314-*", "cp315-*"]
+build-verbosity = 1
+# gRPC and protobuf once per platform, then each wheel against them.
+before-all = "bash {package}/tools/build-deps.sh /tmp/nsolid-deps"
+environment = { NSOLID_DEPS = "prefix", NSOLID_DEPS_PREFIX = "/tmp/nsolid-deps" }
+test-command = "python {package}/tests/wheel_check.py"
+
+[tool.cibuildwheel.linux]
+archs = ["native"]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+musllinux-x86_64-image = "musllinux_1_2"
+musllinux-aarch64-image = "musllinux_1_2"
+
+[tool.cibuildwheel.macos]
+# For development on Macs; the agent's Linux-only parts (crash records,
+# thread states) are off there.
+archs = ["arm64"]
+environment = { NSOLID_DEPS = "prefix", NSOLID_DEPS_PREFIX = "/tmp/nsolid-deps", MACOSX_DEPLOYMENT_TARGET = "12.0" }
+# The wheel check's own checks; the conformance suite is Linux's.
+test-environment = { NSOLID_WHEEL_CHECK_SUITE = "0" }
