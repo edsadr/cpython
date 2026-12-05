@@ -16,11 +16,18 @@ class Pki:
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
         self.ca_key, self.ca = root / "ca.key", root / "ca.pem"
+        # Its own configuration, not the machine's: OpenSSL 1.1.1 (manylinux's)
+        # adds the system openssl.cnf's CA extensions beside any -addext, and
+        # BoringSSL refuses a certificate with an extension twice.
+        self.config = root / "openssl.cnf"
+        self.config.write_text(
+            "[req]\ndistinguished_name = dn\n[dn]\n"
+            "[ca]\nbasicConstraints = critical,CA:TRUE\n"
+            "keyUsage = critical,keyCertSign,cRLSign\nsubjectKeyIdentifier = hash\n")
         self._openssl(
-            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-            "-keyout", self.ca_key, "-out", self.ca, "-days", "2", "-subj", "/CN=nsolid-test-ca",
-            "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+            "req", "-config", self.config, "-extensions", "ca", "-x509",
+            "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-keyout", self.ca_key, "-out", self.ca, "-days", "2", "-subj", "/CN=nsolid-test-ca")
 
     def issue(self, name: str, *, server: bool = False,
               san: str = "IP:127.0.0.1") -> tuple[Path, Path]:
@@ -30,7 +37,8 @@ class Pki:
         usage = "serverAuth" if server else "clientAuth"
         lines = [f"extendedKeyUsage={usage}"] + ([f"subjectAltName={san}"] if server else [])
         ext.write_text("\n".join(lines) + "\n")
-        self._openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+        self._openssl("req", "-config", self.config, "-newkey", "ec",
+                      "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                       "-keyout", key, "-out", csr, "-subj", f"/CN={name}")
         self._openssl("x509", "-req", "-in", csr, "-CA", self.ca, "-CAkey", self.ca_key,
                       "-CAcreateserial", "-out", cert, "-days", "2", "-extfile", ext)
