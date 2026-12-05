@@ -69,6 +69,9 @@ macro(nsolid_fetch_deps mode)
   # zlib's example programs link its shared library, which exports nothing
   # with hidden visibility.
   set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  # re2 builds its test library unless told not to, and it doesn't compile
+  # with musl (int32_t undeclared in util/pcre.h).
+  set(RE2_BUILD_TESTING OFF CACHE BOOL "" FORCE)
   set(gRPC_PROTOBUF_PROVIDER "module" CACHE STRING "" FORCE)
   set(gRPC_SSL_PROVIDER "module" CACHE STRING "" FORCE)
   set(gRPC_ZLIB_PROVIDER "module" CACHE STRING "" FORCE)
