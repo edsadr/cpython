@@ -31,6 +31,12 @@ int nsolid_selfread(uintptr_t addr, void* buf, size_t len);
  * whole, else -1. */
 int nsolid_selfreadv(const nsolid_read* reads, size_t n);
 
+/* The most reads one system call makes. Small, because the crash handler
+ * reads on whatever alternate signal stack its thread has, which may be
+ * faulthandler's: about 12 KiB with musl, and the kernel's frame for the
+ * signal takes some of that. Callers batch their reads by it too. */
+#define NSOLID_READ_BATCH 32
+
 /* How reads are made: "process_vm_readv", "/proc/self/mem",
  * "mach_vm_read_overwrite", or "none" when neither works. */
 const char* nsolid_selfread_method(void);

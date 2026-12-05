@@ -109,6 +109,46 @@ def test_faulthandler_still_reports(console, agent, tmp_path, before):
     assert 'File "<string>", line 6, in charge' in body.error.stack
 
 
+SMALL_STACK = """
+import ctypes, mmap, sys
+
+# The alternate signal stack faulthandler gives a thread with musl: SIGSTKSZ
+# (8 KiB there) and the kernel's minimum for a signal frame, with nothing
+# mapped below it, so a handler that needs more faults instead of quietly
+# writing over whatever is there.
+class Stack(ctypes.Structure):
+    _fields_ = [("sp", ctypes.c_void_p), ("flags", ctypes.c_int), ("size", ctypes.c_size_t)]
+
+libc = ctypes.CDLL(None, use_errno=True)
+libc.getauxval.restype = ctypes.c_ulong
+page = mmap.PAGESIZE
+size = 8192 + (libc.getauxval(51) or 2048)  # AT_MINSIGSTKSZ, or MINSIGSTKSZ
+size = (size + page - 1) // page * page
+area = mmap.mmap(-1, page + size, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+base = ctypes.addressof(ctypes.c_char.from_buffer(area))
+assert libc.mprotect(ctypes.c_void_p(base), ctypes.c_size_t(page), 0) == 0
+assert libc.sigaltstack(ctypes.byref(Stack(base + page, 0, size)), None) == 0
+
+def charge(card):
+    return ctypes.string_at(0)
+
+sys.stdin.readline()
+charge("4242")
+"""
+
+
+def test_a_crash_on_a_small_signal_stack(console, agent, tmp_path):
+    # The handler runs on the thread's alternate stack, whoever set it up:
+    # faulthandler's, with musl, is this small.
+    a = agent(SMALL_STACK, TMPDIR=str(tmp_path))
+    s = exit_of(console, a)
+    rc, _, err = a.finish(stdin="\n")
+    assert rc == -signal.SIGSEGV, err
+    body = console.wait_event("ExportExit", lambda e: e.agent_id == s.agent_id).message.body
+    assert body.signal == "SIGSEGV"
+    assert 'line 22, in charge' in body.error.stack
+
+
 def test_unsent_crash_goes_up_at_the_next_start(console, agent, tmp_path):
     # Nothing listens: the record stays in the spool.
     a = agent(SEGV, TMPDIR=str(tmp_path), NSOLID_GRPC="127.0.0.1:9")

@@ -215,10 +215,10 @@ int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scr
     f = (uintptr_t)h.frame.previous;
   }
 
-  /* Every code object at once: one system call for the whole stack. */
-  nsolid_read reads[256];
-  for (int at = 0; at < n; at += 256) {
-    int k = n - at < 256 ? n - at : 256;
+  /* The code objects, NSOLID_READ_BATCH to a system call. */
+  nsolid_read reads[NSOLID_READ_BATCH];
+  for (int at = 0; at < n; at += NSOLID_READ_BATCH) {
+    int k = n - at < NSOLID_READ_BATCH ? n - at : NSOLID_READ_BATCH;
     for (int i = 0; i < k; i++) {
       reads[i].addr = raw[at + i].code;
       reads[i].buf = codes + (size_t)(at + i) * CODE_SLOT;
@@ -292,22 +292,29 @@ int64_t nsolid_unwind_str(uint64_t str, char* buf, size_t len) {
   if (Read((uintptr_t)str, &h, sizeof h) != 0) return -1;
   int kind = a->state.kind;
   if (kind != 1 && kind != 2 && kind != 4) return -1;
-  uint32_t units[MAX_CHARS]; /* aligned for every kind */
-  if (Read((uintptr_t)str + sizeof(PyCompactUnicodeObject), units, (size_t)chars * kind) != 0)
-    return -1;
+  /* A chunk at a time, to keep the stack small for the crash handler
+   * (NSOLID_READ_BATCH). Aligned for every kind. */
+  uint32_t units[128];
+  const Py_ssize_t per = (Py_ssize_t)(sizeof units / sizeof units[0]);
+  const uintptr_t data = (uintptr_t)str + sizeof(PyCompactUnicodeObject);
   size_t out = 0;
-  for (Py_ssize_t i = 0; i < chars; i++) {
-    uint32_t c;
-    if (kind == 1)
-      c = ((const uint8_t*)units)[i];
-    else if (kind == 2)
-      c = ((const uint16_t*)units)[i];
-    else
-      c = units[i];
-    char enc[4];
-    size_t k = Utf8(c, enc);
-    for (size_t j = 0; j < k; j++, out++)
-      if (out < len) buf[out] = enc[j];
+  for (Py_ssize_t at = 0; at < chars; at += per) {
+    Py_ssize_t k = chars - at < per ? chars - at : per;
+    if (Read(data + (uintptr_t)at * (uintptr_t)kind, units, (size_t)k * (size_t)kind) != 0)
+      return -1;
+    for (Py_ssize_t i = 0; i < k; i++) {
+      uint32_t c;
+      if (kind == 1)
+        c = ((const uint8_t*)units)[i];
+      else if (kind == 2)
+        c = ((const uint16_t*)units)[i];
+      else
+        c = units[i];
+      char enc[4];
+      size_t n = Utf8(c, enc);
+      for (size_t j = 0; j < n; j++, out++)
+        if (out < len) buf[out] = enc[j];
+    }
   }
   return (int64_t)out;
 }

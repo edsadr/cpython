@@ -180,8 +180,10 @@ from the interpreter's finalize hook, which also gives it the exit code.
 
 A crash can't run Python code, so on Linux the agent has a signal handler
 for `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL` and `SIGABRT`. It allocates
-nothing and takes no lock: it reads the crashed thread's Python frames the
-way the CPU profiler does, writes a crash record to
+nothing, takes no lock and needs a few KiB of stack, so it runs on any
+alternate signal stack, `faulthandler`'s included (about 12 KiB with musl).
+It reads the crashed thread's Python frames the way the CPU profiler does,
+writes a crash record to
 `$TMPDIR/nsolid-<uid>/` (`/tmp` without `TMPDIR`; a directory of the
 user's, closed to others, or no records are kept), and wakes a thread of
 the agent's, which sends it as the exit event. The handler waits up to

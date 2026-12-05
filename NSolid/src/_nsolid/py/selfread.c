@@ -77,11 +77,11 @@ static int ProcMemRead(uintptr_t addr, void* buf, size_t len) {
   return 0;
 }
 
-/* One batch of at most IOV_MAX reads. 0, -1 when memory is unreadable, or
- * -2 when the system call itself is refused. */
+/* One batch of at most NSOLID_READ_BATCH reads. 0, -1 when memory is
+ * unreadable, or -2 when the system call itself is refused. */
 static int VmReadv(const nsolid_read* reads, size_t n) {
-  struct iovec local[IOV_MAX < 1024 ? IOV_MAX : 1024];
-  struct iovec remote[IOV_MAX < 1024 ? IOV_MAX : 1024];
+  struct iovec local[NSOLID_READ_BATCH];
+  struct iovec remote[NSOLID_READ_BATCH];
   size_t total = 0;
   for (size_t i = 0; i < n; i++) {
     local[i].iov_base = reads[i].buf;
@@ -120,7 +120,7 @@ static void Choose(void) {
 int nsolid_selfreadv(const nsolid_read* reads, size_t n) {
   Choose();
   if (method == kVmReadv) {
-    const size_t batch = IOV_MAX < 1024 ? IOV_MAX : 1024;
+    const size_t batch = IOV_MAX < NSOLID_READ_BATCH ? IOV_MAX : NSOLID_READ_BATCH;
     for (size_t at = 0; at < n; at += batch) {
       size_t k = n - at < batch ? n - at : batch;
       int r = VmReadv(reads + at, k);
