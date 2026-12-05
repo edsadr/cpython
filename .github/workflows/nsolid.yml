@@ -93,11 +93,13 @@ jobs:
         if: ${{ matrix.alpine }}
         run: |
           docker run --rm -e NSOLID_TESTS -v "$PWD:/src" -w /src alpine:3.22 sh -euc '
-            # coreutils: test_profiling waits for `sleep` to run as itself,
-            # and busybox runs its applets as /bin/busybox.
             apk add --no-cache bash build-base linux-headers pkgconf \
               bzip2-dev libffi-dev ncurses-dev openssl-dev readline-dev \
-              sqlite-dev xz-dev zlib-dev coreutils
+              sqlite-dev xz-dev zlib-dev
+            # test_profiling waits for `sleep` to exec as itself, by
+            # /proc/<pid>/exe. Busybox, like the coreutils of Alpine, is one
+            # binary for many commands: a copy named sleep runs as sleep.
+            cp /bin/busybox /usr/local/bin/sleep
             ./configure --with-pydebug
             make -j"$(nproc)"
             make test TESTOPTS="$NSOLID_TESTS"
