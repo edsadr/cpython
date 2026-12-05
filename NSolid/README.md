@@ -46,7 +46,11 @@ license.
   span's ids. The agent adds no handler: a record goes to the Console when a
   logger hands it to its handlers, after the logger's level and filters, so
   `logLevel=INFO` sends INFO records only from loggers the application lets
-  INFO through. They leave in batches, a fifth of a second after the first;
+  INFO through. Exceptions Python reports without a logger are ERROR records
+  too: one that ends a thread (`threading.excepthook`, scope `threading`) and
+  one Python can't raise, in a `__del__` or a callback
+  (`sys.unraisablehook`, scope `sys.unraisablehook`); Python's own report
+  still prints. They leave in batches, a fifth of a second after the first;
   4,096 at most wait, and the rest are dropped and counted
   (`nsolid.status()`'s `logs_dropped`).
 - **Traces**, with `tracingEnabled`: the spans the application's

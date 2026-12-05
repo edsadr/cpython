@@ -206,3 +206,52 @@ def test_status_counts_what_was_sent(console, agent):
     rc, out, err = a.finish()
     assert rc == 0, err
     assert out.split() == ["30", "0"]
+
+
+def test_a_thread_exception_is_an_error_record(console, agent):
+    code = """
+    import threading
+    def work():
+        raise KeyError("missing")
+    t = threading.Thread(target=work, name="worker-1")
+    t.start(); t.join()
+    """ + WAIT
+    a = agent(code)
+    scope, r, _ = wait_record(console, lambda r: body(r) == "Exception in thread worker-1")
+    assert scope == "threading" and r.severity_number == 17
+    at = attrs(r)
+    assert at["exception.type"] == "KeyError" and at["exception.message"] == "'missing'"
+    assert "in work" in at["exception.stacktrace"]
+    assert at["thread.name"] == "worker-1"
+    rc, _, err = a.finish(stdin="\n")
+    # Python's own report still prints.
+    assert rc == 0 and "Exception in thread worker-1" in err and "KeyError" in err
+
+
+def test_an_unraisable_exception_is_an_error_record(console, agent):
+    code = """
+    class Leaky:
+        def __del__(self):
+            raise OSError("close failed")
+    Leaky()
+    """ + WAIT
+    a = agent(code)
+    scope, r, _ = wait_record(console, lambda r: "Exception ignored" in body(r))
+    assert scope == "sys.unraisablehook" and r.severity_number == 17
+    assert "Leaky.__del__" in body(r)
+    at = attrs(r)
+    assert at["exception.type"] == "OSError" and at["exception.message"] == "close failed"
+    rc, _, err = a.finish(stdin="\n")
+    assert rc == 0 and "close failed" in err
+
+
+def test_python_reports_follow_log_level_off(console, agent):
+    code = """
+    import threading
+    threading.Thread(target=lambda: 1 / 0).start()
+    """ + WAIT
+    a = agent(code, NSOLID_LOG_LEVEL="off")
+    a.session()
+    rc, _, err = a.finish(stdin="\n")
+    assert rc == 0 and "ZeroDivisionError" in err
+    assert not records(console)

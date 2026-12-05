@@ -70,12 +70,90 @@ def set_level(value) -> None:
 
 
 def install(level) -> None:
-    """Sets the level, and takes logging's records from when it's imported."""
+    """Sets the level, and takes logging's records from when it's imported,
+    and the exceptions Python reports without a logger."""
     global _installed
     set_level(level)
     if not _installed:
         _installed = True
         _imports.when_imported("logging", _hook)
+        _imports.when_imported("threading", _hook_threads)
+        _hook_unraisable()
+
+
+def _exception_attrs(exc_type, exc, tb) -> dict:
+    import traceback
+
+    name = exc_type.__qualname__
+    if exc_type.__module__ not in ("builtins", "__main__"):
+        name = f"{exc_type.__module__}.{name}"
+    return {
+        "exception.type": name,
+        "exception.message": str(exc) if exc is not None else "",
+        "exception.stacktrace": "".join(traceback.format_exception(exc_type, exc, tb)),
+    }
+
+
+def _report(scope: str, body: str, attrs: dict) -> None:
+    """An ERROR record that no logger made: an exception Python reported itself."""
+    import time
+
+    if _threshold > 40 or getattr(_local, "busy", False):
+        return
+    _local.busy = True
+    try:
+        now = time.time_ns()
+        trace_id, span_id, flags = _ids()
+        _nsolid.log(scope, now, now, severity(40), "ERROR", body, attrs, trace_id, span_id, flags)
+    finally:
+        _local.busy = False
+
+
+def _hook_threads(threading) -> None:
+    """An exception that ends a thread, the process still running."""
+    previous = threading.excepthook
+
+    def excepthook(args):
+        try:
+            if args.exc_type is not None and not issubclass(args.exc_type, SystemExit):
+                attrs = _exception_attrs(args.exc_type, args.exc_value, args.exc_traceback)
+                thread = args.thread
+                name = thread.name if thread is not None else str(threading.get_ident())
+                attrs["thread.name"] = name
+                if thread is not None and thread.ident is not None:
+                    attrs["thread.id"] = thread.ident
+                _report("threading", f"Exception in thread {name}", attrs)
+        except Exception:  # noqa: BLE001
+            _imports.failed("reporting a thread's exception")
+        previous(args)
+
+    excepthook.__doc__ = previous.__doc__
+    threading.excepthook = excepthook
+
+
+def _hook_unraisable() -> None:
+    """An exception Python can't raise: in __del__, a weakref callback, a
+    finalizer. It prints "Exception ignored in" and goes on."""
+    previous = sys.unraisablehook
+
+    def unraisablehook(unraisable):
+        try:
+            if unraisable.exc_type is not None:
+                attrs = _exception_attrs(unraisable.exc_type, unraisable.exc_value,
+                                         unraisable.exc_traceback)
+                message = unraisable.err_msg or "Exception ignored in"
+                if unraisable.object is not None:
+                    try:
+                        message = f"{message}: {unraisable.object!r}"
+                    except Exception:  # noqa: BLE001
+                        message = f"{message}: <{type(unraisable.object).__qualname__}>"
+                _report("sys.unraisablehook", message, attrs)
+        except Exception:  # noqa: BLE001
+            _imports.failed("reporting an unraisable exception")
+        previous(unraisable)
+
+    unraisablehook.__doc__ = previous.__doc__
+    sys.unraisablehook = unraisablehook
 
 
 def severity(levelno: int) -> int:
@@ -136,12 +214,7 @@ def _send(record) -> None:
         }
         exc = record.exc_info[1] if record.exc_info else None
         if exc is not None:
-            import traceback
-
-            attrs["exception.type"] = type(exc).__qualname__ if type(exc).__module__ in (
-                "builtins", "__main__") else f"{type(exc).__module__}.{type(exc).__qualname__}"
-            attrs["exception.message"] = str(exc)
-            attrs["exception.stacktrace"] = "".join(traceback.format_exception(*record.exc_info))
+            attrs.update(_exception_attrs(*record.exc_info))
         if record.stack_info:
             attrs["code.stacktrace"] = record.stack_info
         for key, value in record.__dict__.items():
