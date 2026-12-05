@@ -960,31 +960,43 @@ void Agent::StartProfile(const std::string& rid, const void* args_ptr) {
   profiler_ = std::move(profiler);
   profile_request_id_ = rid;
   profile_thread_ = thread_id;
+  profile_names_.clear();
+  // The threads' names now, for threads that end before the profile does,
+  // and in case Python is too busy to answer when it ends.
+  bridge_->Post([this, token] {
+    auto names = std::make_shared<std::map<uint64_t, std::string>>(bridge_->ThreadNames());
+    Post([this, token, names] {
+      if (profiler_ && token == profile_token_) profile_names_ = std::move(*names);
+    });
+  });
   // The request's metadata goes back with the profile; none if it won't serialize.
   if (!args.metadata().SerializeToString(&profile_metadata_)) profile_metadata_.clear();
   Debug("profile %s: %" PRIu64 " ms, thread %" PRIu64, rid.c_str(), options.duration_ms, thread_id);
 }
 
 // Threads other than the main one are named in the profile: Python knows
-// their names, so T2 asks it, for a second at most.
+// their names, so T2 asks it again, for a second at most. Names it gave when
+// the profile started fill in for threads gone since, or for all of them if
+// it doesn't answer in time.
 void Agent::OnProfileDone() {
   if (profiler_->SplitThreads().empty()) return SendProfile({});
   const uint64_t token = profile_token_;
   auto timer = std::make_shared<uint64_t>(0);
   *timer = AddTimer(kThreadNamesWaitMs, [this, token] {
-    if (profiler_ && token == profile_token_) SendProfile({});
+    if (profiler_ && token == profile_token_) SendProfile(profile_names_);
   });
   bool posted = bridge_->Post([this, token, timer] {
     auto names = std::make_shared<std::map<uint64_t, std::string>>(bridge_->ThreadNames());
     Post([this, token, timer, names] {
       if (stopping_ || !profiler_ || token != profile_token_) return;
       CancelTimer(*timer);
+      names->insert(profile_names_.begin(), profile_names_.end());  // keeps the newer names
       SendProfile(*names);
     });
   });
   if (!posted) {
     CancelTimer(*timer);
-    SendProfile({});
+    SendProfile(profile_names_);
   }
 }
 

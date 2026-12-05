@@ -161,6 +161,20 @@ def test_every_thread(console, agent, tmp_path):
     a.proc.stdin.write("\n")
 
 
+def test_a_thread_that_ends_during_the_profile_keeps_its_name(console, agent, tmp_path):
+    a, _, _, _ = launch(agent, tmp_path, "threads")
+    a.proc.stdin.write("sleep 0.6\n")  # then the spinner stops, long before the profile
+    a.proc.stdin.flush()
+    p = parse(profile(console, a, thread_id=0, duration=1500))
+    assert a.proc.stdout.readline().strip() == "done"
+    tree = paths(p)
+    spins = by_name(p, "spin")
+    assert spins
+    for n in spins:
+        assert tree[n["id"]][:2] == ["(root)", "(thread: spinner)"]
+    a.proc.stdin.write("\n")
+
+
 def test_one_thread(console, agent, tmp_path):
     a, script, spinner, waiter = launch(agent, tmp_path, "threads")
     a.proc.stdin.write("busy 3\n")

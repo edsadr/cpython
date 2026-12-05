@@ -208,6 +208,8 @@ class Agent {
   uint64_t profile_thread_ = 0;
   std::string profile_metadata_;  // a serialized google.protobuf.Struct
   uint64_t profile_token_ = 0;
+  // Python's names for the threads, as they were when the profile started.
+  std::map<uint64_t, std::string> profile_names_;
 
   // Posted tasks.
   std::mutex post_mu_;

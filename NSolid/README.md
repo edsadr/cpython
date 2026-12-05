@@ -79,7 +79,9 @@ license.
   running with no Python frame, and `(garbage collector)` on top of the
   stack that triggered a collection. A profile is of every Python thread
   when its `thread_id` is 0: the main thread's stacks start at `(root)`, and
-  each other thread's under a `(thread: <name>)` node of its own. Any other
+  each other thread's under a `(thread: <name>)` node of its own: the name
+  `threading` gives it, as the profile ends or, for a thread gone by then,
+  as it began; its native id if neither knows it. Any other
   `thread_id` is one thread's native id (`threading.get_native_id()`), and
   a thread that isn't Python's gets a 410. One profile runs at a time
   (another gets a 409); one without a duration runs 10 seconds, and none
