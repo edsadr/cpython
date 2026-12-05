@@ -77,10 +77,14 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/tools"
           "$RUNNER_TEMP/tools/bin/pip" install pytest grpcio grpcio-tools protobuf
           "$RUNNER_TEMP/tools/bin/pip" install --target "$RUNNER_TEMP/otel" opentelemetry-sdk
+          # Installed: CMake finds an interpreter's headers where it installs
+          # them, not in a build tree (pyconfig.h isn't in Include/ there).
+          sudo make altinstall ENSUREPIP=no
+          py=/usr/local/bin/python3.15
           cmake -S NSolid -B "$RUNNER_TEMP/agent" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-            -DPython_EXECUTABLE="$PWD/python" -DNSOLID_DEPS=system
+            -DPython_EXECUTABLE="$py" -DNSOLID_DEPS=system
           cmake --build "$RUNNER_TEMP/agent"
-          export NSOLID_TEST_PYTHON="$PWD/python"
+          export NSOLID_TEST_PYTHON="$py"
           export NSOLID_TEST_PYTHONPATH="$RUNNER_TEMP/agent:$PWD/NSolid/python:$RUNNER_TEMP/otel"
           "$RUNNER_TEMP/tools/bin/python" -m pytest -q -p no:cacheprovider NSolid/tests
       # GitHub runs JavaScript actions in Alpine containers on x64 runners
