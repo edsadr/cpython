@@ -7,9 +7,7 @@ NodeSource build tells the agent the exit code at finalization.
 
 from __future__ import annotations
 
-import signal
 import sys
-import traceback
 
 _installed = False
 
@@ -18,6 +16,10 @@ def _record(exc_type, exc, tb) -> None:
     import _nsolid
 
     try:
+        # Not at start: with enum, they cost 5 ms to import.
+        import signal
+        import traceback
+
         if exc_type is not None and issubclass(exc_type, KeyboardInterrupt):
             _nsolid.set_exit_error(int(signal.SIGINT), "SIGINT", "KeyboardInterrupt", "")
             return

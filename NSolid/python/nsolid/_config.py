@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
-from typing import Any
+
+# pathlib and typing cost 15 ms to import, and this runs at every start.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import Any
 
 # The variables that say where the Console is; any of them turns the agent on.
 ENABLING = ("NSOLID_GRPC", "NSOLID_SAAS")
@@ -98,15 +101,19 @@ def from_environment(environ: dict[str, str] | os._Environ[str] | None = None) -
     return out
 
 
-def find_pyproject(start: Path) -> Path | None:
-    for d in [start, *start.parents]:
-        p = d / "pyproject.toml"
-        if p.is_file():
+def find_pyproject(start: str) -> str | None:
+    d = start
+    while True:
+        p = os.path.join(d, "pyproject.toml")
+        if os.path.isfile(p):
             return p
-    return None
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
 
 
-def from_pyproject(path: Path | None) -> dict[str, Any]:
+def from_pyproject(path: str | None) -> dict[str, Any]:
     """[tool.nsolid] as it is, plus app and appVersion from [project]."""
     if path is None:
         return {}
@@ -130,15 +137,15 @@ def from_pyproject(path: Path | None) -> dict[str, Any]:
     return out
 
 
-def main_dir() -> Path:
+def main_dir() -> str:
     """Where the application's main script is; the working directory without one."""
     main = sys.modules.get("__main__")
     f = getattr(main, "__file__", None)
     if f:
-        return Path(f).resolve().parent
+        return os.path.dirname(os.path.realpath(f))
     if sys.argv and sys.argv[0] and os.path.exists(sys.argv[0]):
-        return Path(sys.argv[0]).resolve().parent
-    return Path.cwd()
+        return os.path.dirname(os.path.realpath(sys.argv[0]))
+    return os.getcwd()
 
 
 def build(overrides: dict[str, Any] | None = None) -> dict[str, Any]:

@@ -11,9 +11,12 @@ and change its configuration::
 
 from __future__ import annotations
 
-from typing import Any
+# typing costs about 10 ms to import: only for type checkers.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from typing import Any
 
-from ._version import __version__
+    from ._version import __version__
 
 __all__ = ["__version__", "start", "stop", "agent_id", "config", "update_config", "status"]
 
@@ -65,3 +68,13 @@ def status() -> dict[str, Any] | None:
     import _nsolid
 
     return _nsolid.status()
+
+
+def __getattr__(name: str) -> Any:
+    # The version comes from importlib.metadata, which takes tens of
+    # milliseconds to import: only when asked, never at start.
+    if name == "__version__":
+        from ._version import __version__
+
+        return __version__
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

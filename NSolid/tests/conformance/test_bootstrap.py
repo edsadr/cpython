@@ -52,3 +52,28 @@ def test_nsolid_run_chains_the_users_sitecustomize(console, tmp_path):
         env=env, capture_output=True, text=True, timeout=30)
     assert r.stdout.split() == ["user", "sitecustomize", "True"], r.stderr
     assert len(console.sessions) == 1
+
+
+# Python 3.15 imports nsolid._bootstrap at every start, agent or not; a start
+# with the agent imports the rest. Neither may pull in these modules, which
+# cost from 5 ms (enum) to 40 ms (importlib.metadata) on their own.
+HEAVY = ("importlib.metadata", "typing", "pathlib", "traceback", "enum", "logging")
+
+
+def test_importing_the_bootstrap_is_cheap():
+    code = ("import sys; before = set(sys.modules); import nsolid._bootstrap; "
+            f"print(sorted(m for m in {HEAVY!r} if m in sys.modules and m not in before))")
+    r = run(code, {}, "-S")
+    assert r.stdout.strip() == "[]", r.stderr
+
+
+def test_starting_the_agent_is_cheap(console, tmp_path):
+    # From a directory without a pyproject.toml, which tomllib would read.
+    code = ("import sys; before = set(sys.modules); import nsolid; nsolid.start(); "
+            f"print(sorted(m for m in {HEAVY!r} if m in sys.modules and m not in before))")
+    full = {k: v for k, v in console.env().items()}
+    if extra := os.environ.get("NSOLID_TEST_PYTHONPATH"):
+        full["PYTHONPATH"] = extra
+    r = subprocess.run([PYTHON, "-S", "-c", code], env=full, capture_output=True, text=True,
+                       timeout=30, cwd=tmp_path)
+    assert r.stdout.strip() == "[]", r.stderr
