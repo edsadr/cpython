@@ -10,6 +10,7 @@
 #include <grpc/grpc.h>
 
 #include <chrono>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -437,8 +438,14 @@ PyObject* BeforeFork(PyObject*, PyObject*) {
   agent->Stop();
   agent.reset();
   // Our own hold on gRPC, released last and waited for: its timer and
-  // executor threads end here.
+  // executor threads end here. Since 1.8x some are still on their way out
+  // when it returns, so the wait goes on until they are gone.
   grpc_shutdown_blocking();
+  static const char* const kGrpcThreads[] = {"event_engine", "grpc_global_tim", "lifeguard",
+                                             "default-executo", "resolver-execut",
+                                             "timer_manager"};
+  if (!nsolid::WaitForThreadsToEnd(kGrpcThreads, std::size(kGrpcThreads), 1000))
+    nsolid::Debug("gRPC threads still running at fork()");
   Py_END_ALLOW_THREADS
   Py_RETURN_NONE;
 }

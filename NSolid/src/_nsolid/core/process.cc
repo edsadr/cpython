@@ -8,6 +8,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -74,6 +75,39 @@ uint64_t CountEntries(const char* dir) {
 
 uint64_t MonotonicNs() { return ClockNs(CLOCK_MONOTONIC); }
 uint64_t UnixNs() { return ClockNs(CLOCK_REALTIME); }
+
+bool WaitForThreadsToEnd(const char* const* prefixes, size_t count, unsigned timeout_ms) {
+#ifdef __linux__
+  const uint64_t deadline = MonotonicNs() + uint64_t{timeout_ms} * 1000000;
+  for (;;) {
+    bool found = false;
+    if (DIR* d = opendir("/proc/self/task")) {
+      while (struct dirent* e = readdir(d)) {
+        if (e->d_name[0] == '.') continue;
+        char path[300], comm[32] = {0};
+        snprintf(path, sizeof path, "/proc/self/task/%s/comm", e->d_name);
+        FILE* f = fopen(path, "re");
+        if (f == nullptr) continue;  // it just ended
+        size_t n = fread(comm, 1, sizeof comm - 1, f);
+        fclose(f);
+        comm[n] = '\0';
+        for (size_t i = 0; i < count && !found; i++)
+          found = strncmp(comm, prefixes[i], strlen(prefixes[i])) == 0;
+        if (found) break;
+      }
+      closedir(d);
+    }
+    if (!found) return true;
+    if (MonotonicNs() >= deadline) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+#else
+  (void)prefixes;
+  (void)count;
+  (void)timeout_ms;
+  return true;
+#endif
+}
 
 uint64_t NativeThreadId() {
 #if defined(__APPLE__)
