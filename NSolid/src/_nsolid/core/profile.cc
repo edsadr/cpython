@@ -78,9 +78,14 @@ void Number(std::string* out, int64_t n) { out->append(std::to_string(n)); }
 }  // namespace
 
 int LineForInstruction(const std::string& table, int first_line, int addrq) {
+  return LineForInstruction(reinterpret_cast<const uint8_t*>(table.data()), table.size(),
+                            first_line, addrq);
+}
+
+int LineForInstruction(const uint8_t* table, size_t size, int first_line, int addrq) {
   if (addrq < 0) return first_line;
-  const auto* p = reinterpret_cast<const uint8_t*>(table.data());
-  const uint8_t* end = p + table.size();
+  const uint8_t* p = table;
+  const uint8_t* end = p + size;
   int line = first_line;
   int64_t start = 0;
   while (p < end) {

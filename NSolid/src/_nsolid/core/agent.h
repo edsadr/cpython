@@ -106,9 +106,13 @@ class Agent {
   bool Patch(const nsolid::Patch& patch, std::string* error);
   AgentStatus status() const;
 
-  // Sends the exit event and waits up to timeout for the Console to take it.
-  // Call without the GIL.
-  void Exit(const ExitInfo& exit, std::chrono::milliseconds timeout);
+  // Sends the exit event and waits up to timeout for the Console to take it;
+  // whether it did. Call without the GIL.
+  bool Exit(const ExitInfo& exit, std::chrono::milliseconds timeout);
+
+  // Where crash records wait (core/crash.h): the ones a dead process left
+  // there go to the Console once connected. Before Start().
+  void set_crash_dir(std::string dir) { crash_dir_ = std::move(dir); }
 
   // Runs fn on T1. False once the agent is stopping.
   bool Post(std::function<void()> fn);
@@ -161,7 +165,9 @@ class Agent {
 
   void ForgetCall(Call* call);
   void Track(Call* call);
-  void AddMetadata(void* context) const;  // a grpc::ClientContext
+  // On a grpc::ClientContext; as_agent: another agent's id, for its crash record.
+  void AddMetadata(void* context, const std::string* as_agent = nullptr) const;
+  void SendCrashRecords();
 
   const std::string id_;
   const RuntimeInfo runtime_;
@@ -186,6 +192,9 @@ class Agent {
   bool stopping_ = false;
   bool cq_shut_ = false;
   bool exited_ = false;
+  bool crash_records_sent_ = false;  // T1's: the spool is done, or in flight
+  int crash_records_sending_ = 0;
+  std::string crash_dir_;
   CommandStream* stream_ = nullptr;
   std::vector<Call*> calls_;
   ProcessSample prev_sample_{};

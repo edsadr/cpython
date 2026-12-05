@@ -69,6 +69,7 @@ add_library(nsolid_core STATIC
   src/_nsolid/core/agent.cc
   src/_nsolid/core/channel.cc
   src/_nsolid/core/config.cc
+  src/_nsolid/core/crash.cc
   src/_nsolid/core/log.cc
   src/_nsolid/core/otlp.cc
   src/_nsolid/core/process.cc
@@ -89,6 +90,7 @@ set_target_properties(nsolid_core PROPERTIES
 python_add_library(_nsolid MODULE WITH_SOABI
   src/_nsolid/module.cc
   src/_nsolid/py/attach.cc
+  src/_nsolid/py/crash.cc
   src/_nsolid/py/gc.cc
   src/_nsolid/py/hooks.cc
   src/_nsolid/py/otel.cc

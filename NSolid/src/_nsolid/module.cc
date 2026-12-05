@@ -9,9 +9,11 @@
 
 #include <grpc/grpc.h>
 
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "core/agent.h"
 #include "core/log.h"
@@ -20,6 +22,7 @@
 #include "opentelemetry/proto/trace/v1/trace.pb.h"
 #include "packages.pb.h"
 #include "py/attach.h"
+#include "py/crash.h"
 #include "py/gc.h"
 #include "py/hooks.h"
 #include "py/otel.h"
@@ -35,6 +38,8 @@ using nsolid::PatchValue;
 
 // Exits wait this long for the Console to take the exit event.
 constexpr auto kExitTimeout = std::chrono::milliseconds(2000);
+// Under the signal handler's three seconds, with the wait for S().mu.
+constexpr auto kCrashExitTimeout = std::chrono::milliseconds(1800);
 
 std::string Utf8(PyObject* o) {
   if (o == nullptr || !PyUnicode_Check(o)) return {};
@@ -292,6 +297,8 @@ void Shutdown(const ExitInfo* exit) {
     agent = std::move(S().agent);
   }
   if (!agent) return;
+  nsolid::py::StopCrashWatcher();
+  nsolid::py::SetCrashAgent("");
   nsolid::py::CloseGate();
   nsolid::py::RemoveGcCallback();
   nsolid::py::EnableGilStats(false);
@@ -327,6 +334,22 @@ void OnFinalize(int has_exit_code, int exit_code) {
 // Anything here must be async-signal-safe; the crash record comes later.
 void OnFatalError(int fd, const char* msg) {}
 
+// From the crash watcher's thread, while the crashed thread waits in the
+// signal handler: the record as the agent's exit event. The crashed thread
+// may hold S().mu, so this waits for it only a while.
+bool SendCrash(const nsolid::CrashRecord& r) {
+  std::unique_lock<std::mutex> lock(S().mu, std::defer_lock);
+  for (int i = 0; i < 100 && !lock.try_lock(); i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  if (!lock.owns_lock() || !S().agent || S().agent->id() != r.agent_id) return false;
+  ExitInfo info;
+  info.code = r.signal;
+  info.signal = r.signal_name;
+  info.error_message = r.message;
+  info.error_stack = r.stack;
+  return S().agent->Exit(info, kCrashExitTimeout);
+}
+
 // Starts an agent and makes it the process's. With the GIL.
 bool Launch(Config config, nsolid::RuntimeInfo runtime, const std::string& id,
             std::string* error) {
@@ -335,6 +358,9 @@ bool Launch(Config config, nsolid::RuntimeInfo runtime, const std::string& id,
   nsolid::py::InitAttach();
   std::string why;
   if (!nsolid::py::InitSampler(&why)) nsolid::Debug("no CPU profiles: %s", why.c_str());
+  agent->set_crash_dir(nsolid::py::InstallCrashHandlers());
+  nsolid::py::SetCrashAgent(agent->id());
+  nsolid::py::StartCrashWatcher(SendCrash);
   S().bridge.StartWorker();
   agent->Start();
   std::lock_guard<std::mutex> lock(S().mu);
@@ -405,6 +431,7 @@ PyObject* BeforeFork(PyObject*, PyObject*) {
     S().fork_id = agent->id();
   }
   nsolid::py::CloseGate();
+  nsolid::py::StopCrashWatcher();
   Py_BEGIN_ALLOW_THREADS
   S().bridge.StopWorker();
   agent->Stop();

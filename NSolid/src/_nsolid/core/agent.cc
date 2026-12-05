@@ -5,9 +5,13 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <cstdio>
+#include <fstream>
 #include <random>
+#include <sstream>
 
 #include "core/channel.h"
+#include "core/crash.h"
 #include "core/log.h"
 #include "nsolid_service.grpc.pb.h"
 #include "opentelemetry/proto/collector/logs/v1/logs_service.grpc.pb.h"
@@ -113,8 +117,8 @@ struct Agent::Impl {
 
 // Every RPC but the Command stream: tracked, so Stop() can cancel it.
 struct Agent::Call : Op {
-  explicit Call(Agent* a) : agent(a) {
-    a->AddMetadata(&ctx);
+  explicit Call(Agent* a, const std::string* as_agent = nullptr) : agent(a) {
+    a->AddMetadata(&ctx, as_agent);
     ctx.set_deadline(std::chrono::system_clock::now() + kExportDeadline);
   }
   Agent* agent;
@@ -373,9 +377,9 @@ AgentStatus Agent::status() const {
   return s;
 }
 
-void Agent::AddMetadata(void* context) const {
+void Agent::AddMetadata(void* context, const std::string* as_agent) const {
   auto* ctx = static_cast<grpc::ClientContext*>(context);
-  ctx->AddMetadata("nsolid-agent-id", id_);
+  ctx->AddMetadata("nsolid-agent-id", as_agent != nullptr ? *as_agent : id_);
   ctx->AddMetadata("nsolid-version",
                    runtime_.name + "-v" + runtime_.version + "-nsolid-v" NSOLID_AGENT_VERSION);
   if (!impl_->endpoint.saas.empty()) ctx->AddMetadata("nsolid-saas", impl_->endpoint.saas);
@@ -479,12 +483,64 @@ void Agent::OpenCommandStream() {
   stream_ = new CommandStream(this);
   sessions_++;
   stream_->Start();
+  SendCrashRecords();
 }
 
 void Agent::OnStreamStarted() {
   connected_ = true;
   auth_failures_ = 0;
   Debug("command stream established");
+}
+
+// What crashed processes left in the spool, each as its own agent's exit
+// event: tried with every new Command stream until the Console takes them
+// all. A record is claimed by renaming it first, so two agents starting
+// together don't both send it; one the Console doesn't take goes back.
+void Agent::SendCrashRecords() {
+  if (crash_dir_.empty() || crash_records_sent_ || crash_records_sending_ > 0 || stopping_ ||
+      impl_->nsolid == nullptr)
+    return;
+  crash_records_sent_ = true;
+  for (const std::string& name : LeftoverCrashRecords(crash_dir_, id_)) {
+    std::string path = crash_dir_ + "/" + name;
+    std::string claimed = path + ".sending-" + std::to_string(runtime_.pid);
+    if (rename(path.c_str(), claimed.c_str()) != 0) continue;
+    std::ifstream f(claimed);
+    std::stringstream text;
+    text << f.rdbuf();
+    CrashRecord r;
+    if (!ParseCrashRecord(text.str(), &r)) {
+      Debug("dropping an unreadable crash record: %s", name.c_str());
+      remove(claimed.c_str());
+      continue;
+    }
+    ga::ExitEvent ev;
+    Common(ev.mutable_common(), "", "exit");
+    ev.mutable_common()->mutable_recorded()->set_seconds(r.time_ms / 1000);
+    ev.mutable_common()->mutable_recorded()->set_nanoseconds((r.time_ms % 1000) * 1000000);
+    ev.mutable_body()->set_code(r.signal);
+    ev.mutable_body()->set_signal(r.signal_name);
+    ev.mutable_body()->mutable_error()->set_message(r.message);
+    ev.mutable_body()->mutable_error()->set_stack(r.stack);
+    auto* call = new UnaryCall<ga::EventResponse>(this, &r.agent_id);
+    // Sent as the stream starts: it waits for the channel to be up.
+    call->ctx.set_wait_for_ready(true);
+    crash_records_sending_++;
+    call->done = [this, claimed, path](const grpc::Status& s) {
+      crash_records_sending_--;
+      if (s.ok()) {
+        remove(claimed.c_str());
+      } else {
+        rename(claimed.c_str(), path.c_str());
+        crash_records_sent_ = false;  // again with the next stream
+      }
+    };
+    Debug("sending the crash record of agent %s (pid %u)", r.agent_id.c_str(), r.pid);
+    Track(call);
+    call->rpc = impl_->nsolid->PrepareAsyncExportExit(&call->ctx, ev, &impl_->cq);
+    call->rpc->StartCall();
+    call->rpc->Finish(&call->resp, &call->status, call);
+  }
 }
 
 void Agent::OnStreamDone(int code, const std::string& message) {
@@ -958,20 +1014,22 @@ void Agent::SendProfile(const std::map<uint64_t, std::string>& thread_names) {
   call->rpc->StartCall(call);
 }
 
-void Agent::Exit(const ExitInfo& exit, std::chrono::milliseconds timeout) {
+bool Agent::Exit(const ExitInfo& exit, std::chrono::milliseconds timeout) {
   struct Waiter {
     std::mutex mu;
     std::condition_variable cv;
     bool done = false;
+    bool ok = false;
   };
   auto waiter = std::make_shared<Waiter>();
-  auto finish = [waiter] {
+  auto finish = [waiter](bool ok = false) {
     std::lock_guard<std::mutex> lock(waiter->mu);
     waiter->done = true;
+    waiter->ok = ok;
     waiter->cv.notify_all();
   };
   bool posted = Post([this, exit, finish] {
-    if (exited_ || stopping_ || impl_->nsolid == nullptr) return finish();
+    if (exited_ || stopping_ || impl_->nsolid == nullptr) return finish(false);
     exited_ = true;
     CancelTimer(metrics_timer_);
     // What was logged or traced on the way out goes first.
@@ -985,15 +1043,16 @@ void Agent::Exit(const ExitInfo& exit, std::chrono::milliseconds timeout) {
       ev.mutable_body()->mutable_error()->set_stack(exit.error_stack);
     }
     auto* call = new UnaryCall<ga::EventResponse>(this);
-    call->done = [finish](const grpc::Status&) { finish(); };
+    call->done = [finish](const grpc::Status& s) { finish(s.ok()); };
     Track(call);
     call->rpc = impl_->nsolid->PrepareAsyncExportExit(&call->ctx, ev, &impl_->cq);
     call->rpc->StartCall();
     call->rpc->Finish(&call->resp, &call->status, call);
   });
-  if (!posted) return;
+  if (!posted) return false;
   std::unique_lock<std::mutex> lock(waiter->mu);
   waiter->cv.wait_for(lock, timeout, [&] { return waiter->done; });
+  return waiter->done && waiter->ok;
 }
 
 }  // namespace nsolid

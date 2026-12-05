@@ -54,6 +54,8 @@ class StackSampler {
 // object's location table (co_linetable, the format of CPython 3.11 and
 // later): first_line when addrq is negative, 0 when it has no line.
 int LineForInstruction(const std::string& table, int first_line, int addrq);
+// The same on raw bytes; allocates nothing, so a signal handler may call it.
+int LineForInstruction(const uint8_t* table, size_t size, int first_line, int addrq);
 
 // Whether a thread is on a CPU: Linux's run state in /proc, read through a
 // descriptor kept open per thread. Elsewhere every thread counts as running.

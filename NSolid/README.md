@@ -37,7 +37,9 @@ license.
   each of the interpreter's start-up phases ended.
 - **Exit**: the exit code (on NodeSource's build; upstream CPython doesn't
   make it readable), or the uncaught exception and its traceback, or the
-  signal.
+  signal. A crash (`SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGABRT`) is
+  an exit event too, with the address and the crashed thread's Python
+  frames as its traceback (Linux).
 - **Logs**: Python's `logging` records at `logLevel` (`WARNING` unless set)
   and above, as OTLP log records: the message, the level, the logger's name
   as the instrumentation scope, where it was logged (`code.*`), the thread,
@@ -167,9 +169,24 @@ The agent never imports `logging` or OpenTelemetry itself: a finder first on
 application.
 
 At exit the agent sends the log records and spans still waiting, then the
-exit event, and waits up to two seconds for the Console to take it. On upstream CPython it runs from an `atexit` callback; on
-NodeSource's build, from the interpreter's finalize hook, which also gives it
-the exit code.
+exit event, and waits up to two seconds for the Console to take it. On
+upstream CPython it runs from an `atexit` callback; on NodeSource's build,
+from the interpreter's finalize hook, which also gives it the exit code.
+
+A crash can't run Python code, so on Linux the agent has a signal handler
+for `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL` and `SIGABRT`. It allocates
+nothing and takes no lock: it reads the crashed thread's Python frames the
+way the CPU profiler does, writes a crash record to
+`$TMPDIR/nsolid-<uid>/` (`/tmp` without `TMPDIR`; a directory of the
+user's, closed to others, or no records are kept), and wakes a thread of
+the agent's, which sends it as the exit event. The handler waits up to
+three seconds for the Console to take it, removes the record, and passes
+the signal on to the handler that was there before it, such as
+`faulthandler`'s, whose report still prints, or to the default action. A
+record the Console didn't take, because it was unreachable or the crash
+took the agent down with it, stays in that directory, and the next agent to
+start with it sends it in the crashed agent's name, with the time of the
+crash. After `nsolid.stop()` the handler only passes signals on.
 
 `nsolid.pth` starts the agent on Python 3.12 to 3.14; on 3.15 and later
 `nsolid.start` does (PEP 829), and the `.pth` file's import line is ignored.
