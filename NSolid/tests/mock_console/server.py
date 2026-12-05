@@ -156,6 +156,9 @@ class MockConsole:
             if k.startswith("NSOLID_"):
                 del env[k]
         env["NSOLID_GRPC"] = self.address
+        # Tests read what Python prints: no colors, even where FORCE_COLOR is
+        # set, as in CI (Python 3.13 and later color tracebacks).
+        env["PYTHON_COLORS"] = "0"
         if self.tls is None:
             env["NSOLID_GRPC_INSECURE"] = "1"
         env.update(extra)
