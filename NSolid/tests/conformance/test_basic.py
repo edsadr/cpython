@@ -3,6 +3,7 @@
 import os
 import socket
 import sys
+import time
 
 
 def test_connects_with_its_identity(console, agent, runtime):
@@ -47,6 +48,11 @@ def test_every_command_is_acknowledged(console, agent):
     console.reply(s, "info", "ExportInfo")
     console.command(s, "no_such_command")
     console.reply(s, "info", "ExportInfo")
+    # Acks come back on the command stream and replies by unary calls, so the
+    # last ack can arrive just after the last reply.
+    deadline = time.monotonic() + 5
+    while s.acks < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert s.acks == 3
 
 
