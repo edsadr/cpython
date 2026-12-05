@@ -81,11 +81,14 @@ def agent(console):
     started: list[Agent] = []
 
     def start(code: str = WAIT, args: list[str] | None = None, script: str | None = None,
-              cwd: str | None = None, using: MockConsole | None = None, **env: str) -> Agent:
-        """A process running code with -c, or a script; env adds variables (None
-        removes). using: another Console than the console fixture."""
-        argv = [PYTHON, *(args or [])]
-        argv += [script] if script else ["-c", textwrap.dedent(code)]
+              cwd: str | None = None, using: MockConsole | None = None,
+              argv: list[str] | None = None, **env: str) -> Agent:
+        """A process running code with -c, or a script, or argv as it is; env
+        adds variables (None removes). using: another Console than the console
+        fixture."""
+        if argv is None:
+            argv = [PYTHON, *(args or [])]
+            argv += [script] if script else ["-c", textwrap.dedent(code)]
         a = Agent(using or console, argv, env, cwd)
         started.append(a)
         return a

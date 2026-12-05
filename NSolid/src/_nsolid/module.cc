@@ -8,6 +8,8 @@
 #include <Python.h>
 
 #include <grpc/grpc.h>
+#include <pthread.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <iterator>
@@ -156,6 +158,10 @@ class Bridge : public nsolid::PythonBridge {
 
   // Without the GIL.
   void StopWorker() { worker_.Stop(); }
+  void ForgetAfterFork() {
+    worker_.ForgetAfterFork();
+    new (&mu_) std::mutex();
+  }
 
   // With the GIL, after StopWorker().
   void Release() { Py_CLEAR(provider_); }
@@ -280,6 +286,7 @@ struct State {
   bool have_exit_error = false;
   // Across a fork: the agent stopped before it, to start again after.
   bool forking = false;
+  bool orphaned = false;  // forked without the hooks: see ChildAfterRawFork()
   Config fork_config;
   nsolid::RuntimeInfo fork_runtime;
   std::string fork_id;
@@ -289,6 +296,8 @@ State& S() {
   static State* s = new State;  // never destroyed: threads may outlive module teardown
   return *s;
 }
+
+void WarnIfOrphaned();
 
 // Shuts the agent down: the exit event first if exit is set. With the GIL.
 void Shutdown(const ExitInfo* exit) {
@@ -327,6 +336,7 @@ ExitInfo ExitWith(bool has_code, int code) {
 
 // The NodeSource build calls this once the main interpreter finalizes.
 void OnFinalize(int has_exit_code, int exit_code) {
+  WarnIfOrphaned();
   ExitInfo info = ExitWith(has_exit_code != 0, exit_code);
   Shutdown(&info);
 }
@@ -370,6 +380,7 @@ bool Launch(Config config, nsolid::RuntimeInfo runtime, const std::string& id,
 }
 
 PyObject* Start(PyObject*, PyObject* args) {
+  WarnIfOrphaned();
   PyObject *config_dict, *runtime_dict, *provider;
   if (!PyArg_ParseTuple(args, "O!O!O", &PyDict_Type, &config_dict, &PyDict_Type, &runtime_dict,
                         &provider))
@@ -482,12 +493,41 @@ PyObject* AfterFork(bool child) {
 PyObject* AfterForkParent(PyObject*, PyObject*) { return AfterFork(false); }
 PyObject* AfterForkChild(PyObject*, PyObject*) { return AfterFork(true); }
 
+// pthread_atfork's child handler, for every fork(), os.fork()'s included:
+// a fork() without Python's fork hooks, such as uWSGI's without
+// --py-call-uwsgi-fork-hooks, leaves the child a copy of an agent whose
+// threads aren't there and whose locks may be held for good. The agent is
+// off in that child: its copy is leaked, never touched again. Only the
+// forking thread runs here, so plain stores do, and write() says why.
+void ChildAfterRawFork() {
+  State& s = S();
+  if (s.forking) return;  // BeforeFork() ran: AfterFork() restarts it
+  new (&s.mu) std::mutex();
+  if (!s.agent) return;
+  (void)s.agent.release();
+  s.bridge.ForgetAfterFork();
+  nsolid::py::ForgetCrashWatcherAfterFork();
+  s.orphaned = true;
+}
+
+// Says once, when Python first calls in or the process exits, that the
+// agent is off after such a fork. Not from the fork itself: a child that
+// goes on to exec() another program shouldn't print it.
+void WarnIfOrphaned() {
+  if (!S().orphaned) return;
+  S().orphaned = false;
+  nsolid::Warn("the agent is off in this process (pid %d): it was forked without Python's "
+               "fork hooks (under uWSGI, run with --py-call-uwsgi-fork-hooks)",
+               static_cast<int>(getpid()));
+}
+
 PyObject* Stop(PyObject*, PyObject*) {
   Shutdown(nullptr);
   Py_RETURN_NONE;
 }
 
 PyObject* AtExit(PyObject*, PyObject*) {
+  WarnIfOrphaned();
   // Upstream CPython: the exit code isn't known here; an uncaught
   // exception's is (set_exit_error).
   ExitInfo info = ExitWith(false, 0);
@@ -556,6 +596,7 @@ PyObject* GetConfig(PyObject*, PyObject*) {
 }
 
 PyObject* Status(PyObject*, PyObject*) {
+  WarnIfOrphaned();
   nsolid::AgentStatus s;
   std::string id;
   {
@@ -578,6 +619,7 @@ PyObject* Status(PyObject*, PyObject*) {
 // log(scope, time_ns, observed_ns, severity, severity_text, body, attributes,
 //     trace_id, span_id, flags) -> whether the agent took it
 PyObject* Log(PyObject*, PyObject* args) {
+  WarnIfOrphaned();
   PyObject *scope, *severity_text, *body, *attributes;
   unsigned long long time_ns, observed_ns;
   int severity;
@@ -638,6 +680,7 @@ bool Id(PyObject* bytes, size_t size, std::string* out) {
 // events: (name, time_ns, attributes) each; links: (trace_id, span_id,
 // trace_state, flags, attributes) each. kind and status_code are OTLP's.
 PyObject* SpanFn(PyObject*, PyObject* args) {
+  WarnIfOrphaned();
   namespace tr = opentelemetry::proto::trace::v1;
   PyObject *scope, *scope_version, *trace_id, *span_id, *parent_id, *trace_state, *name;
   PyObject *attributes, *events, *links, *status_message;
@@ -719,6 +762,7 @@ PyObject* SpanFn(PyObject*, PyObject* args) {
 }
 
 PyObject* AgentId(PyObject*, PyObject*) {
+  WarnIfOrphaned();
   std::lock_guard<std::mutex> lock(S().mu);
   if (!S().agent) Py_RETURN_NONE;
   return PyUnicode_FromString(S().agent->id().c_str());
@@ -837,6 +881,9 @@ extern "C" __attribute__((visibility("default"))) PyObject* PyInit__nsolid(void)
   // The module's own hold on gRPC, so that BeforeFork() can wait for gRPC
   // to shut down; never released otherwise.
   static std::once_flag once;
-  std::call_once(once, [] { grpc_init(); });
+  std::call_once(once, [] {
+    grpc_init();
+    pthread_atfork(nullptr, nullptr, ChildAfterRawFork);
+  });
   return PyModuleDef_Init(&module_def);
 }

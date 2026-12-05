@@ -20,6 +20,9 @@ class Worker {
   // waiting for it.
   void Stop();
   bool Post(std::function<void()> job);
+  // In the child of a fork() that didn't Stop() it first: the thread isn't
+  // there, and its lock may be held for good. Leaks what it can't free.
+  void ForgetAfterFork();
   // The worker's native thread id while it runs, else 0.
   uint64_t native_id() const { return native_id_; }
 

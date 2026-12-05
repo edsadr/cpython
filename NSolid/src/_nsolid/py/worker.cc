@@ -1,5 +1,7 @@
 #include "py/worker.h"
 
+#include <new>
+
 #include "core/process.h"
 #include "py/attach.h"
 
@@ -11,6 +13,16 @@ void Worker::Start() {
   started_ = true;
   stopping_ = false;
   thread_ = std::thread([this] { Run(); });
+}
+
+void Worker::ForgetAfterFork() {
+  new (&mu_) std::mutex();
+  new (&cv_) std::condition_variable();
+  new (&jobs_) std::deque<std::function<void()>>();
+  new (&thread_) std::thread();
+  started_ = false;
+  stopping_ = false;
+  native_id_ = 0;
 }
 
 void Worker::Stop() {

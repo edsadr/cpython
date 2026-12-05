@@ -53,7 +53,9 @@ std::atomic<bool> watching{false};
 std::atomic<bool> stop_watcher{false};
 std::atomic<int> acked{0};
 std::atomic<pid_t> crashing{0};  // the thread in the handler
-std::thread watcher;
+// Never destroyed: a process that ends by exit() without finalizing Python
+// (uWSGI's master) still has it running, and destroying it would abort.
+std::thread& watcher = *new std::thread();
 pid_t watcher_pid = 0;
 std::function<bool(const CrashRecord&)> send_fn;
 
@@ -365,6 +367,13 @@ void StartCrashWatcher(std::function<bool(const CrashRecord&)> send) {
   watching = true;
 }
 
+void ForgetCrashWatcherAfterFork() {
+  agent_id[0] = '\0';
+  watching = false;
+  if (watcher.joinable()) new (&watcher) std::thread();
+  watcher_pid = 0;
+}
+
 void StopCrashWatcher() {
   if (!watching.load() || watcher_pid != getpid()) return;
   watching = false;
@@ -379,6 +388,7 @@ std::string InstallCrashHandlers() { return {}; }
 void SetCrashAgent(const std::string&) {}
 void StartCrashWatcher(std::function<bool(const CrashRecord&)>) {}
 void StopCrashWatcher() {}
+void ForgetCrashWatcherAfterFork() {}
 
 #endif
 

@@ -202,6 +202,19 @@ the same id, and the child starts its own agent, with a new id: to the
 Console, each worker is a process of its own, as each of N|Solid's cluster
 workers is. A child that only `exec`s (`subprocess`) runs neither.
 
+That takes Python's fork hooks (`os.register_at_fork`), which `os.fork()`
+runs: gunicorn's and `multiprocessing`'s workers get them. uWSGI forks in C,
+and runs them only with `--py-call-uwsgi-fork-hooks`; it also needs
+`--enable-threads`, or the agent's Python thread never gets the GIL:
+
+```sh
+uwsgi --master --processes 4 --enable-threads --py-call-uwsgi-fork-hooks ...
+```
+
+A child forked without the hooks would inherit a copy of an agent whose
+threads aren't there, so the agent is off in it, and says so on stderr when
+Python first calls it or at exit. The parent's agent goes on.
+
 ## Building from source
 
 The wheel builds gRPC, protobuf and abseil from source at N|Solid's versions

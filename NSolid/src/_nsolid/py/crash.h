@@ -33,5 +33,8 @@ void SetCrashAgent(const std::string& agent_id);
 // and at shutdown, like the agent's other threads.
 void StartCrashWatcher(std::function<bool(const CrashRecord&)> send);
 void StopCrashWatcher();
+// In the child of a fork() that didn't stop the watcher first, which has no
+// watcher thread: records are off until the next start. Async-signal-safe.
+void ForgetCrashWatcherAfterFork();
 
 }  // namespace nsolid::py
