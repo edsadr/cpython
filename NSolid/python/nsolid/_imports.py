@@ -9,6 +9,7 @@ already imported.
 from __future__ import annotations
 
 import _thread
+import os
 import sys
 
 TYPE_CHECKING = False
@@ -33,6 +34,18 @@ def when_imported(name: str, callback: Callable[[ModuleType], None]) -> None:
                 sys.meta_path.insert(0, _finder)
             return
     _run(name, callback, module)
+
+
+_DEBUG = os.environ.get("NSOLID_DEBUG", "") not in ("", "0", "false")
+
+
+def failed(what: str) -> None:
+    """For the hooks, which never let an error reach the application: with
+    NSOLID_DEBUG, says what failed, on stderr."""
+    if _DEBUG:
+        import traceback
+
+        sys.stderr.write(f"NSOLID {os.getpid()}: {what} failed:\n{traceback.format_exc()}")
 
 
 def _run(name: str, callback: Callable[[ModuleType], None], module: ModuleType) -> None:

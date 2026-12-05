@@ -98,8 +98,8 @@ def _hook(logging) -> None:
         try:
             if record.levelno >= _threshold and not getattr(_local, "busy", False):
                 _send(record)
-        except Exception:  # noqa: BLE001, S110
-            pass
+        except Exception:  # noqa: BLE001
+            _imports.failed("sending a log record")
         return original(self, record)
 
     for attr in ("__module__", "__name__", "__qualname__", "__doc__"):

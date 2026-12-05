@@ -49,6 +49,16 @@ license.
   INFO through. They leave in batches, a fifth of a second after the first;
   4,096 at most wait, and the rest are dropped and counted
   (`nsolid.status()`'s `logs_dropped`).
+- **Traces**, with `tracingEnabled`: the spans the application's
+  OpenTelemetry instrumentation makes, as OTLP spans, with their
+  instrumentation scope, attributes, events, links and status. With
+  OpenTelemetry's SDK, every `TracerProvider` gets one more span processor;
+  the application's sampler, processors and exporters work as before. With
+  only OpenTelemetry's API, spans would be no-ops until the application sets
+  a provider: until then, the agent records them itself. It never sets the
+  global provider, so once the application sets its own, that one takes
+  over. `traceSampleRate` decides by trace id, as OpenTelemetry's
+  `TraceIdRatioBased` does, so a trace is sent whole or not at all.
 - **Source code** of a module the process loaded, when the Console asks.
 - **CPU profiles**, when the Console asks, in V8's `.cpuprofile` format, so
   the Console reads them as Node.js profiles. Each frame is a Python
@@ -88,6 +98,8 @@ follow N|Solid's.
 | `NSOLID_HOSTNAME` | `hostname` | the host's name | The host's name, as the Console shows it. |
 | `NSOLID_ENV` | `env` | `prod` | The environment. |
 | `NSOLID_INTERVAL` | `interval` | `5000` | Milliseconds between metrics. |
+| `NSOLID_TRACING_ENABLED` | `tracingEnabled` | `false` | Send the application's OpenTelemetry spans. |
+| `NSOLID_TRACE_SAMPLE_RATE` | `traceSampleRate` | `1` | The share of traces sent, from 0 to 1. |
 | `NSOLID_LOG_LEVEL` | `logLevel` | `WARNING` | The lowest level of the log records sent: a `logging` level's name or number, or `off`. |
 | `NSOLID_PAUSE_METRICS` | `pauseMetrics` | `false` | Collect metrics without sending them. |
 | `NSOLID_SOURCE_CODE_ENABLED` | `sourceCodeEnabled` | `true` | Let the Console read loaded modules' source. |
@@ -143,12 +155,15 @@ out-of-process profiler would, but from inside the process:
 At the end, T2 asks Python for the names of the threads in the profile, for
 a second at most, and T1 streams it to the Console in 64 KiB chunks.
 
-The agent never imports `logging` itself: a finder first on `sys.meta_path`
-waits for the application to import it, then wraps `Logger.callHandlers`. A
-process that never logs pays nothing for it.
+The agent never imports `logging` or OpenTelemetry itself: a finder first on
+`sys.meta_path` waits for the application to import them, then wraps
+`Logger.callHandlers`, the SDK's `TracerProvider.__init__` and the API's
+`ProxyTracer`. A process that uses neither pays nothing for them. With
+`NSOLID_DEBUG`, an error in those hooks is printed; it never reaches the
+application.
 
-At exit the agent sends what is still waiting to be logged, then the exit
-event, and waits up to two seconds for the Console to take it. On upstream CPython it runs from an `atexit` callback; on
+At exit the agent sends the log records and spans still waiting, then the
+exit event, and waits up to two seconds for the Console to take it. On upstream CPython it runs from an `atexit` callback; on
 NodeSource's build, from the interpreter's finalize hook, which also gives it
 the exit code.
 

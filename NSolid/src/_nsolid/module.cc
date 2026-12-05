@@ -17,6 +17,7 @@
 #include "core/log.h"
 #include "core/process.h"
 #include "opentelemetry/proto/logs/v1/logs.pb.h"
+#include "opentelemetry/proto/trace/v1/trace.pb.h"
 #include "packages.pb.h"
 #include "py/attach.h"
 #include "py/gc.h"
@@ -576,6 +577,113 @@ PyObject* Log(PyObject*, PyObject* args) {
   Py_RETURN_TRUE;
 }
 
+// The share of traces to send: traceSampleRate with tracingEnabled, else 0.
+PyObject* TraceRate(PyObject*, PyObject*) {
+  double rate = 0;
+  {
+    std::lock_guard<std::mutex> lock(S().mu);
+    if (S().agent) {
+      Config c = S().agent->config();
+      if (c.tracing_enabled) rate = c.trace_sample_rate;
+    }
+  }
+  return PyFloat_FromDouble(rate);
+}
+
+bool Id(PyObject* bytes, size_t size, std::string* out) {
+  if (!PyBytes_Check(bytes) || static_cast<size_t>(PyBytes_GET_SIZE(bytes)) != size) return false;
+  out->assign(PyBytes_AS_STRING(bytes), size);
+  return true;
+}
+
+// span(scope, scope_version, trace_id, span_id, parent_span_id, trace_state,
+//      flags, name, kind, start_ns, end_ns, attributes, events, links,
+//      status_code, status_message, dropped_attributes, dropped_events,
+//      dropped_links) -> whether the agent took it
+//
+// events: (name, time_ns, attributes) each; links: (trace_id, span_id,
+// trace_state, flags, attributes) each. kind and status_code are OTLP's.
+PyObject* SpanFn(PyObject*, PyObject* args) {
+  namespace tr = opentelemetry::proto::trace::v1;
+  PyObject *scope, *scope_version, *trace_id, *span_id, *parent_id, *trace_state, *name;
+  PyObject *attributes, *events, *links, *status_message;
+  unsigned int flags, dropped_attributes, dropped_events, dropped_links;
+  int kind, status_code;
+  unsigned long long start_ns, end_ns;
+  if (!PyArg_ParseTuple(args, "UUSSSUIUiKKOOOiUIII", &scope, &scope_version, &trace_id, &span_id,
+                        &parent_id, &trace_state, &flags, &name, &kind, &start_ns, &end_ns,
+                        &attributes, &events, &links, &status_code, &status_message,
+                        &dropped_attributes, &dropped_events, &dropped_links))
+    return nullptr;
+  tr::Span span;
+  if (!Id(trace_id, 16, span.mutable_trace_id()) || !Id(span_id, 8, span.mutable_span_id())) {
+    PyErr_SetString(PyExc_ValueError, "trace_id takes 16 bytes and span_id 8");
+    return nullptr;
+  }
+  if (PyBytes_GET_SIZE(parent_id) != 0 && !Id(parent_id, 8, span.mutable_parent_span_id())) {
+    PyErr_SetString(PyExc_ValueError, "parent_span_id takes 8 bytes, or none");
+    return nullptr;
+  }
+  span.set_trace_state(nsolid::py::OtlpString(trace_state));
+  span.set_flags(flags);
+  span.set_name(nsolid::py::OtlpString(name));
+  if (kind >= 0 && kind <= 5) span.set_kind(static_cast<tr::Span::SpanKind>(kind));
+  span.set_start_time_unix_nano(start_ns);
+  span.set_end_time_unix_nano(end_ns);
+  nsolid::py::ToAttributes(attributes, span.mutable_attributes());
+  span.set_dropped_attributes_count(dropped_attributes);
+  span.set_dropped_events_count(dropped_events);
+  span.set_dropped_links_count(dropped_links);
+
+  PyObject* seq = PySequence_Fast(events, "events must be a sequence");
+  if (seq == nullptr) return nullptr;
+  for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); i++) {
+    PyObject *ev_name, *ev_attrs;
+    unsigned long long ev_time;
+    if (!PyArg_ParseTuple(PySequence_Fast_GET_ITEM(seq, i), "UKO", &ev_name, &ev_time, &ev_attrs)) {
+      Py_DECREF(seq);
+      return nullptr;
+    }
+    auto* ev = span.add_events();
+    ev->set_name(nsolid::py::OtlpString(ev_name));
+    ev->set_time_unix_nano(ev_time);
+    nsolid::py::ToAttributes(ev_attrs, ev->mutable_attributes());
+  }
+  Py_DECREF(seq);
+
+  seq = PySequence_Fast(links, "links must be a sequence");
+  if (seq == nullptr) return nullptr;
+  for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); i++) {
+    PyObject *l_trace, *l_span, *l_state, *l_attrs;
+    unsigned int l_flags;
+    if (!PyArg_ParseTuple(PySequence_Fast_GET_ITEM(seq, i), "SSUIO", &l_trace, &l_span, &l_state,
+                          &l_flags, &l_attrs)) {
+      Py_DECREF(seq);
+      return nullptr;
+    }
+    tr::Span::Link link;
+    if (!Id(l_trace, 16, link.mutable_trace_id()) || !Id(l_span, 8, link.mutable_span_id())) {
+      continue;  // a link to nothing
+    }
+    link.set_trace_state(nsolid::py::OtlpString(l_state));
+    link.set_flags(l_flags);
+    nsolid::py::ToAttributes(l_attrs, link.mutable_attributes());
+    *span.add_links() = std::move(link);
+  }
+  Py_DECREF(seq);
+
+  if (status_code >= 0 && status_code <= 2) {
+    span.mutable_status()->set_code(static_cast<tr::Status::StatusCode>(status_code));
+    span.mutable_status()->set_message(nsolid::py::OtlpString(status_message));
+  }
+  std::string scope_name = nsolid::py::OtlpString(scope);
+  std::string version = nsolid::py::OtlpString(scope_version);
+  std::lock_guard<std::mutex> lock(S().mu);
+  if (!S().agent) Py_RETURN_FALSE;
+  S().agent->AddSpan(scope_name, version, std::move(span));
+  Py_RETURN_TRUE;
+}
+
 PyObject* AgentId(PyObject*, PyObject*) {
   std::lock_guard<std::mutex> lock(S().mu);
   if (!S().agent) Py_RETURN_NONE;
@@ -655,6 +763,12 @@ PyMethodDef methods[] = {
     {"log", Log, METH_VARARGS,
      "log(scope, time_ns, observed_ns, severity, severity_text, body, attributes, trace_id, "
      "span_id, flags) -> bool\n\nQueues an OTLP log record for the Console."},
+    {"span", SpanFn, METH_VARARGS,
+     "span(scope, scope_version, trace_id, span_id, parent_span_id, trace_state, flags, name, "
+     "kind, start_ns, end_ns, attributes, events, links, status_code, status_message, "
+     "dropped_attributes, dropped_events, dropped_links) -> bool\n\nQueues an OTLP span."},
+    {"trace_rate", TraceRate, METH_NOARGS,
+     "The share of traces to send: traceSampleRate with tracingEnabled, else 0."},
     {"mark", Mark, METH_O, "Records when a start-up phase began."},
     {"hooks", HooksInfo, METH_NOARGS, "What the NodeSource CPython build provides."},
     {"set_exit_error", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(SetExitError)),

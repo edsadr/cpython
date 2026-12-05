@@ -38,7 +38,7 @@ def start(overrides: dict | None) -> str:
         return _STARTED
     import _nsolid
 
-    from . import _config, _exit, _logs, _provider, _runtime
+    from . import _config, _exit, _logs, _provider, _runtime, _tracing
 
     config = _config.build(overrides)
     log_level = config.get("logLevel")
@@ -47,6 +47,7 @@ def start(overrides: dict | None) -> str:
     agent_id = _nsolid.start(config, runtime, _provider.Provider())
     _exit.install(hooks=_nsolid.hooks())
     _logs.install(log_level)
+    _tracing.install()
     _STARTED = agent_id
     os.register_at_fork(
         before=_nsolid._before_fork,
