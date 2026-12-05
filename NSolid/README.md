@@ -255,7 +255,10 @@ pyperformance with the agent off and on. It also publishes
 `ghcr.io/<owner>/nsolid-python:<branch>`, CPython 3.12 with the agent
 (`docker/Dockerfile`), for the N|Solid Console's end-to-end suite. A tag
 `nsolid-agent-v<version>` publishes the wheels to TestPyPI, a staging index,
-until the fork moves to NodeSource's organization.
+until the fork moves to NodeSource's organization. It uses trusted
+publishing: TestPyPI's `nsolid` project trusts the workflow in the
+`staging-index` environment, and no token is stored. A tag's wheels never
+use the cached dependencies.
 
 `proto/` is the N|Solid Console's protocol, copied unchanged
 (`proto/README.md`).

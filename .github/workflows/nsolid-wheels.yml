@@ -77,8 +77,12 @@ jobs:
           python-version: '3.12'
       # gRPC and protobuf, installed by build-deps.sh into /tmp/nsolid-deps:
       # inside the build container on Linux, mounted from here, so the next
-      # run finds them in the cache and skips their build.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # run finds them in the cache and skips their build. Never for a tag:
+      # the wheels a tag publishes are built from source, not from a cache.
+      # (zizmor can't see the condition.) Branch caches are written only by
+      # pushes, not by pull requests, so the e2e image's are trusted.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning]
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: ${{ runner.os == 'macOS' && '/tmp/nsolid-deps' || 'nsolid-deps' }}
           key: nsolid-deps-${{ matrix.name }}-${{ hashFiles('NSolid/cmake/deps-source.cmake', 'NSolid/deps/CMakeLists.txt', 'NSolid/tools/build-deps.sh') }}
@@ -253,26 +257,20 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/nsolid-agent-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    environment: staging-index
+    # Trusted publishing: TestPyPI's project nsolid trusts this workflow in
+    # this environment, so no token is stored. TestPyPI until the fork is
+    # under nodesource; PyPI then.
+    environment:
+      name: staging-index
+      url: https://test.pypi.org/p/nsolid
+    permissions:
+      id-token: write
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
+          pattern: '{wheels-*,sdist}'
           path: dist
           merge-multiple: true
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          python-version: '3.12'
-      # TestPyPI until the fork is under nodesource; PyPI then.
-      - name: Upload with twine
-        env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.NSOLID_STAGING_INDEX_TOKEN }}
-        run: |
-          if [ -z "$TWINE_PASSWORD" ]; then
-            echo "::warning::NSOLID_STAGING_INDEX_TOKEN isn't set: nothing published"
-            exit 0
-          fi
-          rm -f dist/*.json
-          python -m pip install twine==7.0.0
-          python -m twine check dist/*
-          python -m twine upload --repository-url https://test.pypi.org/legacy/ dist/*
+          repository-url: https://test.pypi.org/legacy/
