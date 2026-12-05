@@ -1,0 +1,39 @@
+// I want to define here RuntimeResponse message which will be oneOf many other types of messages
+// For example:
+// - InfoResponse
+// - PackagesResponse
+
+syntax = "proto3";
+
+import "common.proto";
+
+package grpcagent;
+
+message PackagesEvent {
+  CommonResponse common = 1;
+  PackagesBody body = 2;
+}
+
+message PackagesBody {
+  repeated Package packages = 1;
+}
+
+message Package {
+  string path = 1;
+  string name = 2;
+  string version = 3;
+  string main = 4;
+  repeated string dependencies = 5;
+  bool required = 6;
+
+  // The Console's own fields start at 1000 (info.proto says why).
+
+  // The ecosystem, as a lowercase purl type: "npm", "pypi". Absent means npm.
+  optional string ecosystem = 1000;
+  // The packages this one requires, by name. A Python distribution names them
+  // in its Requires-Dist metadata; `dependencies` holds install paths.
+  repeated string dependencyNames = 1001;
+  // The names it is imported by, where they differ from its own: PyYAML is
+  // imported as yaml.
+  repeated string modules = 1002;
+}

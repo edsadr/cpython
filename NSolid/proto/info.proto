@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+import "common.proto";
+
+package grpcagent;
+
+message InfoBody {
+  string app = 1;
+  string arch = 2;
+  uint32 cpuCores = 3;
+  string cpuModel = 4;
+  string execPath = 5;
+  string hostname = 6;
+  string id = 7;
+  string main = 8;
+  string nodeEnv = 9;
+  uint32 pid = 10;
+  string platform = 11;
+  uint64 processStart = 12;
+  repeated string tags = 13;
+  uint64 totalMem = 14;
+  map<string, string> versions = 15;
+  uint32 kernelVersion = 16;
+  optional string appVersion = 17;
+
+  // The Console's own fields start at 1000, so a field N|Solid adds never
+  // takes their tags. N|Solid's agents don't send them; the Python agent does.
+
+  // The runtime, as OpenTelemetry's process.runtime.name names it: "cpython".
+  // Absent means Node.js.
+  optional string runtimeName = 1000;
+  // The runtime's version, such as "3.13.1".
+  optional string runtimeVersion = 1001;
+  // How the runtime was built: "free-threaded", "jit", "debug".
+  repeated string runtimeFlags = 1002;
+}
+
+message InfoEvent {
+  CommonResponse common = 1;
+  InfoBody body = 2;
+}
