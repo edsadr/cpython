@@ -4,6 +4,8 @@
 #include <sys/resource.h>
 #include <sys/utsname.h>
 #include <time.h>
+#include <pthread.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -72,6 +74,16 @@ uint64_t CountEntries(const char* dir) {
 
 uint64_t MonotonicNs() { return ClockNs(CLOCK_MONOTONIC); }
 uint64_t UnixNs() { return ClockNs(CLOCK_REALTIME); }
+
+uint64_t NativeThreadId() {
+#if defined(__APPLE__)
+  uint64_t tid = 0;
+  pthread_threadid_np(nullptr, &tid);
+  return tid;
+#else
+  return static_cast<uint64_t>(syscall(SYS_gettid));
+#endif
+}
 
 HostInfo ReadHostInfo() {
   HostInfo h;

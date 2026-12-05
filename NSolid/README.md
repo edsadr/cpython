@@ -39,8 +39,21 @@ license.
   make it readable), or the uncaught exception and its traceback, or the
   signal.
 - **Source code** of a module the process loaded, when the Console asks.
+- **CPU profiles**, when the Console asks, in V8's `.cpuprofile` format, so
+  the Console reads them as Node.js profiles. Each frame is a Python
+  function: its qualified name, its file, and its first line (0-based, as
+  V8's). `positionTicks` counts the lines that ran. Time outside Python takes
+  V8's names: `(idle)` when no thread was on a CPU, `(program)` for a thread
+  running with no Python frame, and `(garbage collector)` on top of the
+  stack that triggered a collection. A profile is of every Python thread
+  when its `thread_id` is 0: the main thread's stacks start at `(root)`, and
+  each other thread's under a `(thread: <name>)` node of its own. Any other
+  `thread_id` is one thread's native id (`threading.get_native_id()`), and
+  a thread that isn't Python's gets a 410. One profile runs at a time
+  (another gets a 409); one without a duration runs 10 seconds, and none
+  more than an hour. Free-threaded builds don't take profiles yet (404).
 
-CPU profiles, heap profiles and snapshots answer "not available for Python
+Heap profiles, heap sampling and snapshots answer "not available for Python
 yet" until a later release.
 
 ## Configuration
@@ -94,6 +107,29 @@ linked into the extension module `_nsolid` with nothing exported but
 - **T2**, the Python worker, attaches to the interpreter only to run what
   needs it (the package inventory, source code), then detaches.
 
+A CPU profile runs on a third thread, for the length of the profile. It
+reads the interpreter's stacks 100 times a second without the GIL, as an
+out-of-process profiler would, but from inside the process:
+
+- `py/selfread.c` reads memory through `process_vm_readv()` on the
+  process's own pid, or `/proc/self/mem` where a seccomp policy refuses it,
+  so a frame freed under the read fails the read instead of crashing the
+  process.
+- `py/unwind.c` is compiled against the internal headers of the CPython the
+  wheel is for, so the layouts of thread states, frames and code objects
+  come from the compiler; on 3.13 and later it also checks them against the
+  offsets the interpreter publishes for debuggers (`_Py_DebugOffsets`), and
+  at start it unwinds its own thread and compares with the interpreter.
+  Frames a traceback leaves out (entry frames, frames still setting up)
+  stay out.
+- A thread counts as running when Linux says it is (`/proc/self/task/<tid>/stat`):
+  threads waiting for I/O, a lock or the GIL aren't sampled.
+- `core/profile.cc` builds the `.cpuprofile`: one sample per running thread
+  per tick, or one `(idle)` sample when none ran.
+
+At the end, T2 asks Python for the names of the threads in the profile, for
+a second at most, and T1 streams it to the Console in 64 KiB chunks.
+
 At exit the agent sends the exit event and waits up to two seconds for the
 Console to take it. On upstream CPython it runs from an `atexit` callback; on
 NodeSource's build, from the interpreter's finalize hook, which also gives it
@@ -134,6 +170,8 @@ pytest
 that records what the agent sends and sends it commands.
 `tests/conformance` starts Python processes with the agent against it, one
 behavior per test, each naming the N|Solid agent test it mirrors.
+`test_stacks.py` has no counterpart: it checks the stacks the CPU profiler
+reads against the interpreter's own `sys._current_frames()`.
 
 The processes run pytest's own Python, with the installed wheel. To test a
 build tree instead, set `NSOLID_TEST_PYTHONPATH` to the build directory and

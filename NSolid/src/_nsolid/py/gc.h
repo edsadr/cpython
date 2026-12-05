@@ -3,6 +3,8 @@
 // install, so they are running totals since the process started.
 #pragma once
 
+#include <cstdint>
+
 #include "core/otlp.h"
 
 namespace nsolid::py {
@@ -13,5 +15,7 @@ bool InstallGcCallback();
 void RemoveGcCallback();
 // From any thread, without the GIL. Hands over the pauses since the last read.
 void ReadGc(GcSample* out);
+// From any thread: the native id of the thread a collection runs on, or 0.
+uint64_t GcThread();
 
 }  // namespace nsolid::py

@@ -46,5 +46,7 @@ bool SampleProcess(const HostInfo& host, ProcessSample* out);
 
 uint64_t MonotonicNs();
 uint64_t UnixNs();
+// The calling thread's id, as threading.get_native_id() gives it.
+uint64_t NativeThreadId();
 
 }  // namespace nsolid

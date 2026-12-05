@@ -3,8 +3,11 @@
 
 #include "py/gc.h"
 
+#include "core/process.h"
+
 #include <time.h>
 
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -19,6 +22,8 @@ std::mutex mu;
 GcSample totals;
 uint64_t started_ns[3] = {0, 0, 0};
 PyObject* callback = nullptr;
+// The thread a collection runs on, between its start and stop callbacks.
+std::atomic<uint64_t> collecting{0};
 
 uint64_t Now() {
   timespec ts{};
@@ -40,8 +45,10 @@ PyObject* OnGc(PyObject*, PyObject* args) {
   if (gen < 0 || gen > 2) Py_RETURN_NONE;
   if (PyUnicode_CompareWithASCIIString(phase, "start") == 0) {
     started_ns[gen] = Now();
+    collecting = nsolid::NativeThreadId();
     Py_RETURN_NONE;
   }
+  collecting = 0;
   uint64_t now = Now();
   long collected = Item(info, "collected"), uncollectable = Item(info, "uncollectable");
   std::lock_guard<std::mutex> lock(mu);
@@ -107,6 +114,8 @@ void RemoveGcCallback() {
   PyErr_Clear();
   Py_CLEAR(callback);
 }
+
+uint64_t GcThread() { return collecting; }
 
 void ReadGc(GcSample* out) {
   std::lock_guard<std::mutex> lock(mu);

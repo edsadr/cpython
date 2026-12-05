@@ -20,6 +20,7 @@
 #include "py/attach.h"
 #include "py/gc.h"
 #include "py/hooks.h"
+#include "py/sampler.h"
 #include "py/worker.h"
 
 namespace {
@@ -219,6 +220,35 @@ class Bridge : public nsolid::PythonBridge {
   void ReadGc(nsolid::GcSample* out) override { nsolid::py::ReadGc(out); }
   void ReadGil(nsolid::GilSample* out) override { nsolid::py::ReadGil(out); }
 
+  std::unique_ptr<nsolid::StackSampler> NewSampler(std::string* error) override {
+    return nsolid::py::NewSampler(worker_.native_id(), error);
+  }
+
+  std::map<uint64_t, std::string> ThreadNames() override {
+    std::map<uint64_t, std::string> names;
+    // Only if the app imported it: a thread it didn't start has no name.
+    PyObject* key = PyUnicode_FromString("threading");
+    PyObject* threading = key ? PyImport_GetModule(key) : nullptr;
+    Py_XDECREF(key);
+    PyObject* list = threading ? PyObject_CallMethod(threading, "enumerate", nullptr) : nullptr;
+    PyObject* seq = list ? PySequence_Fast(list, "threading.enumerate()") : nullptr;
+    for (Py_ssize_t i = 0; seq != nullptr && i < PySequence_Fast_GET_SIZE(seq); i++) {
+      PyObject* t = PySequence_Fast_GET_ITEM(seq, i);
+      PyObject* id = PyObject_GetAttrString(t, "native_id");
+      PyObject* name = PyObject_GetAttrString(t, "name");
+      if (id != nullptr && PyLong_Check(id) && name != nullptr && PyUnicode_Check(name))
+        names[PyLong_AsUnsignedLongLong(id)] = Utf8(name);
+      Py_XDECREF(id);
+      Py_XDECREF(name);
+      PyErr_Clear();
+    }
+    Py_XDECREF(seq);
+    Py_XDECREF(list);
+    Py_XDECREF(threading);
+    PyErr_Clear();
+    return names;
+  }
+
   std::map<std::string, uint64_t> StartupMarks() override {
     auto marks = nsolid::py::StartupMarks();
     std::lock_guard<std::mutex> lock(mu_);
@@ -300,6 +330,8 @@ bool Launch(Config config, nsolid::RuntimeInfo runtime, const std::string& id,
   auto agent = Agent::Create(std::move(config), std::move(runtime), &S().bridge, error, id);
   if (!agent) return false;
   nsolid::py::InitAttach();
+  std::string why;
+  if (!nsolid::py::InitSampler(&why)) nsolid::Debug("no CPU profiles: %s", why.c_str());
   S().bridge.StartWorker();
   agent->Start();
   std::lock_guard<std::mutex> lock(S().mu);
@@ -525,6 +557,42 @@ PyObject* HooksInfo(PyObject*, PyObject*) {
                        h.enabled ? Py_True : Py_False);
 }
 
+// For the conformance tests: every thread's stack as the CPU profiler reads
+// it, {native id: [(qualname, filename, line), ...]}, innermost first.
+PyObject* SampleStacks(PyObject*, PyObject*) {
+  std::string error;
+  if (!nsolid::py::InitSampler(&error)) {
+    PyErr_SetString(PyExc_RuntimeError, error.c_str());
+    return nullptr;
+  }
+  auto sampler = nsolid::py::NewSampler(0, &error);
+  std::vector<nsolid::StackSampler::Thread> threads;
+  if (!sampler || !sampler->Threads(&threads)) {
+    PyErr_SetString(PyExc_RuntimeError, sampler ? "the threads can't be read" : error.c_str());
+    return nullptr;
+  }
+  PyObject* out = PyDict_New();
+  std::vector<nsolid::StackFrame> frames;
+  for (const auto& t : threads) {
+    frames.clear();
+    if (!sampler->Stack(t.handle, &frames)) continue;
+    PyObject* list = PyList_New(0);
+    for (const auto& f : frames) {
+      const auto& fn = sampler->Function(f.function);
+      PyObject* item = Py_BuildValue("(s#s#i)", fn.name.data(), (Py_ssize_t)fn.name.size(),
+                                     fn.file.data(), (Py_ssize_t)fn.file.size(), f.line);
+      if (item == nullptr) PyErr_Clear();
+      else PyList_Append(list, item);
+      Py_XDECREF(item);
+    }
+    PyObject* key = PyLong_FromUnsignedLongLong(t.native_id);
+    PyDict_SetItem(out, key, list);
+    Py_DECREF(key);
+    Py_DECREF(list);
+  }
+  return out;
+}
+
 // The NodeSource build calls this before importing site, when -X nsolid or
 // an NSOLID_* variable enables the agent.
 PyObject* InterpreterStart(PyObject*, PyObject*) {
@@ -556,6 +624,8 @@ PyMethodDef methods[] = {
      "Restarts the agent with its id; returns it."},
     {"_after_fork_child", AfterForkChild, METH_NOARGS,
      "Starts a new agent with a new id; returns it."},
+    {"_sample_stacks", SampleStacks, METH_NOARGS,
+     "Every thread's stack as the CPU profiler reads it, for tests."},
     {nullptr, nullptr, 0, nullptr},
 };
 

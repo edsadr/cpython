@@ -22,6 +22,7 @@
 #include "core/config.h"
 #include "core/otlp.h"
 #include "core/process.h"
+#include "core/profile.h"
 
 namespace grpcagent {
 class PackagesBody;
@@ -54,6 +55,10 @@ class PythonBridge {
   virtual void ReadGil(GilSample* out) = 0;
   // Start-up phases: name -> when, on the monotonic clock in nanoseconds.
   virtual std::map<std::string, uint64_t> StartupMarks() = 0;
+  // What one CPU profile reads stacks with, or null with the reason. Any thread.
+  virtual std::unique_ptr<StackSampler> NewSampler(std::string* error) = 0;
+  // Python's thread names by native id. On T2.
+  virtual std::map<uint64_t, std::string> ThreadNames() = 0;
 };
 
 struct ExitInfo {
@@ -122,6 +127,11 @@ class Agent {
   void ScheduleMetrics();
   void CollectMetrics();
   void SendMetrics();
+  void StartProfile(const std::string& request_id, const void* args);  // a grpcagent::ProfileArgs
+  void OnProfileDone();
+  void SendProfile(const std::map<uint64_t, std::string>& thread_names);
+  void SendAssetError(const std::string& request_id, const std::string& command,
+                      uint64_t thread_id, int code, const std::string& message);
 
   uint64_t AddTimer(uint64_t delay_ms, std::function<void()> fn);
   void CancelTimer(uint64_t id);
@@ -160,6 +170,12 @@ class Agent {
   uint64_t start_unix_ns_ = 0;
   uint64_t cur_interval_ = 0;
   std::string cur_endpoint_;
+  // The CPU profile running, at most one.
+  std::unique_ptr<CpuProfiler> profiler_;
+  std::string profile_request_id_;
+  uint64_t profile_thread_ = 0;
+  std::string profile_metadata_;  // a serialized google.protobuf.Struct
+  uint64_t profile_token_ = 0;
 
   // Posted tasks.
   std::mutex post_mu_;

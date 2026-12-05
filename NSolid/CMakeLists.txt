@@ -71,7 +71,8 @@ add_library(nsolid_core STATIC
   src/_nsolid/core/config.cc
   src/_nsolid/core/log.cc
   src/_nsolid/core/otlp.cc
-  src/_nsolid/core/process.cc)
+  src/_nsolid/core/process.cc
+  src/_nsolid/core/profile.cc)
 target_include_directories(nsolid_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/_nsolid)
 target_link_libraries(nsolid_core PUBLIC nsolid_proto)
 # scikit-build-core passes the version from pyproject.toml.
@@ -90,6 +91,7 @@ python_add_library(_nsolid MODULE WITH_SOABI
   src/_nsolid/py/attach.cc
   src/_nsolid/py/gc.cc
   src/_nsolid/py/hooks.cc
+  src/_nsolid/py/sampler.cc
   src/_nsolid/py/selfread.c
   src/_nsolid/py/unwind.c
   src/_nsolid/py/worker.cc)

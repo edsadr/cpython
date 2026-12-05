@@ -1,5 +1,6 @@
 #include "py/worker.h"
 
+#include "core/process.h"
 #include "py/attach.h"
 
 namespace nsolid::py {
@@ -36,12 +37,16 @@ bool Worker::Post(std::function<void()> job) {
 }
 
 void Worker::Run() {
+  native_id_ = nsolid::NativeThreadId();
   for (;;) {
     std::function<void()> job;
     {
       std::unique_lock<std::mutex> lock(mu_);
       cv_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
-      if (stopping_) return;
+      if (stopping_) {
+        native_id_ = 0;
+        return;
+      }
       job = std::move(jobs_.front());
       jobs_.pop_front();
     }

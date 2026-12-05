@@ -3,7 +3,9 @@
 // threading module never sees it, and it never keeps the process alive.
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -18,6 +20,8 @@ class Worker {
   // waiting for it.
   void Stop();
   bool Post(std::function<void()> job);
+  // The worker's native thread id while it runs, else 0.
+  uint64_t native_id() const { return native_id_; }
 
  private:
   void Run();
@@ -28,6 +32,7 @@ class Worker {
   bool stopping_ = false;
   bool started_ = false;
   std::thread thread_;
+  std::atomic<uint64_t> native_id_{0};
 };
 
 }  // namespace nsolid::py

@@ -25,8 +25,13 @@ constexpr int kMaxAuthFailures = 20;
 constexpr uint64_t kRetryInitialMs = 500;
 constexpr uint64_t kRetryMaxMs = 60000;
 constexpr auto kExportDeadline = std::chrono::seconds(30);
-// Assets go in messages just under gRPC's usual 4 MiB.
+// Assets go in messages well under gRPC's usual 4 MiB.
 constexpr size_t kAssetChunk = 64 * 1024;
+// A CPU profile without a duration runs this long; none runs longer than an hour.
+constexpr uint64_t kProfileDefaultMs = 10000;
+constexpr uint64_t kProfileMaxMs = 3600000;
+// How long a profile waits for Python's thread names before it goes without.
+constexpr uint64_t kThreadNamesWaitMs = 1000;
 
 // A pending operation on the completion queue; the tag is the object.
 struct Op {
@@ -283,6 +288,9 @@ void Agent::Stop() {
       stopping_ = true;
       CancelTimer(metrics_timer_);
       CancelTimer(reconnect_timer_);
+      // Its thread ends here; its profile is never sent.
+      if (profiler_) profiler_->Stop();
+      profiler_.reset();
       if (stream_ != nullptr) stream_->Cancel();
       for (Call* c : calls_) c->ctx.TryCancel();
       std::lock_guard<std::mutex> lock(post_mu_);
@@ -684,23 +692,112 @@ void Agent::OnCommand(const void* raw) {
         call->rpc->Finish(&call->resp, &call->status, call);
       });
     });
-  } else if (cmd == "profile" || cmd == "heap_profile" || cmd == "heap_sampling" ||
-             cmd == "snapshot") {
-    // Not available yet: one Asset carrying the error, as N|Solid replies.
-    ga::Asset asset;
-    Common(asset.mutable_common(), rid, cmd);
-    asset.mutable_common()->mutable_error()->set_code(404);
-    asset.mutable_common()->mutable_error()->set_message(cmd +
-                                                         " is not available for Python yet");
-    asset.set_thread_id(req.args().profile().thread_id());
-    asset.set_complete(true);
-    auto* call = new StreamCall<ga::Asset>(this);
-    Track(call);
-    call->messages.push_back(std::move(asset));
-    call->rpc = stub->PrepareAsyncExportAsset(&call->ctx, &call->resp, cq);
-    call->rpc->StartCall(call);
+  } else if (cmd == "profile") {
+    StartProfile(rid, &req.args().profile());
+  } else if (cmd == "heap_profile" || cmd == "heap_sampling" || cmd == "snapshot") {
+    SendAssetError(rid, cmd, req.args().profile().thread_id(), 404,
+                   cmd + " is not available for Python yet");
   }
   // Other commands are ignored, as N|Solid's agent ignores what it doesn't know.
+}
+
+// One Asset carrying the error, as N|Solid replies.
+void Agent::SendAssetError(const std::string& rid, const std::string& cmd, uint64_t thread_id,
+                           int code, const std::string& message) {
+  ga::Asset asset;
+  Common(asset.mutable_common(), rid, cmd);
+  asset.mutable_common()->mutable_error()->set_code(code);
+  asset.mutable_common()->mutable_error()->set_message(message);
+  asset.set_thread_id(thread_id);
+  asset.set_complete(true);
+  auto* call = new StreamCall<ga::Asset>(this);
+  Track(call);
+  call->messages.push_back(std::move(asset));
+  call->rpc = impl_->nsolid->PrepareAsyncExportAsset(&call->ctx, &call->resp, &impl_->cq);
+  call->rpc->StartCall(call);
+}
+
+void Agent::StartProfile(const std::string& rid, const void* args_ptr) {
+  const auto& args = *static_cast<const ga::ProfileArgs*>(args_ptr);
+  const uint64_t thread_id = args.thread_id();
+  if (profiler_) return SendAssetError(rid, "profile", thread_id, 409, "a CPU profile is running");
+  std::string error;
+  auto sampler = bridge_->NewSampler(&error);
+  if (!sampler) {
+    return SendAssetError(rid, "profile", thread_id, 404,
+                          "CPU profiles aren't available: " + error);
+  }
+  ProfileOptions options;
+  options.thread_id = thread_id;
+  options.duration_ms = std::min(args.duration() != 0 ? args.duration() : kProfileDefaultMs,
+                                 kProfileMaxMs);
+  auto profiler = std::make_unique<CpuProfiler>(std::move(sampler), options);
+  const uint64_t token = ++profile_token_;
+  bool started = profiler->Start([this, token] {
+    // On the profiler's thread. Once the agent stops, nobody takes it.
+    Post([this, token] {
+      if (!stopping_ && profiler_ && token == profile_token_) OnProfileDone();
+    });
+  });
+  if (!started) {
+    return SendAssetError(rid, "profile", thread_id, 410,
+                          "thread " + std::to_string(thread_id) + " is not a Python thread here");
+  }
+  profiler_ = std::move(profiler);
+  profile_request_id_ = rid;
+  profile_thread_ = thread_id;
+  args.metadata().SerializeToString(&profile_metadata_);
+  Debug("profile %s: %" PRIu64 " ms, thread %" PRIu64, rid.c_str(), options.duration_ms, thread_id);
+}
+
+// Threads other than the main one are named in the profile: Python knows
+// their names, so T2 asks it, for a second at most.
+void Agent::OnProfileDone() {
+  if (profiler_->SplitThreads().empty()) return SendProfile({});
+  const uint64_t token = profile_token_;
+  auto timer = std::make_shared<uint64_t>(0);
+  *timer = AddTimer(kThreadNamesWaitMs, [this, token] {
+    if (profiler_ && token == profile_token_) SendProfile({});
+  });
+  bool posted = bridge_->Post([this, token, timer] {
+    auto names = std::make_shared<std::map<uint64_t, std::string>>(bridge_->ThreadNames());
+    Post([this, token, timer, names] {
+      if (stopping_ || !profiler_ || token != profile_token_) return;
+      CancelTimer(*timer);
+      SendProfile(*names);
+    });
+  });
+  if (!posted) {
+    CancelTimer(*timer);
+    SendProfile({});
+  }
+}
+
+void Agent::SendProfile(const std::map<uint64_t, std::string>& thread_names) {
+  std::unique_ptr<CpuProfiler> profiler = std::move(profiler_);
+  profile_token_++;
+  profiler->Stop();  // its thread has ended or is ending
+  const std::string json = profiler->Json(thread_names);
+  auto* call = new StreamCall<ga::Asset>(this);
+  for (size_t at = 0; at < json.size() || at == 0; at += kAssetChunk) {
+    ga::Asset asset;
+    Common(asset.mutable_common(), profile_request_id_, "profile");
+    asset.set_thread_id(profile_thread_);
+    if (at == 0) asset.mutable_metadata()->ParseFromString(profile_metadata_);
+    asset.set_data(json.substr(at, kAssetChunk));
+    if (at + kAssetChunk >= json.size()) {
+      asset.set_complete(true);
+      asset.set_duration(profiler->end_unix_ms() - profiler->start_unix_ms());
+      asset.set_start_ts(static_cast<double>(profiler->start_unix_ms()));
+      asset.set_end_ts(static_cast<double>(profiler->end_unix_ms()));
+    }
+    call->messages.push_back(std::move(asset));
+  }
+  Debug("profile %s: %zu samples, %zu bytes", profile_request_id_.c_str(), profiler->samples(),
+        json.size());
+  Track(call);
+  call->rpc = impl_->nsolid->PrepareAsyncExportAsset(&call->ctx, &call->resp, &impl_->cq);
+  call->rpc->StartCall(call);
 }
 
 void Agent::Exit(const ExitInfo& exit, std::chrono::milliseconds timeout) {
