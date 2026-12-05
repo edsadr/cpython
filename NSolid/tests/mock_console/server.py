@@ -89,14 +89,30 @@ class Event:
     metadata: dict[str, str]
     message: Any
     at: float = field(default_factory=time.monotonic)
+    peer: str = ""  # the client certificate's common name, over mutual TLS
+
+
+@dataclass
+class ServerTls:
+    """PEM files for a Console that asks every agent for a client certificate."""
+
+    key: Path
+    cert: Path
+    ca: Path  # the CA that signs the agents' certificates
+
+
+def _peer(context: grpc.ServicerContext) -> str:
+    names = context.auth_context().get("x509_common_name") or [b""]
+    return names[0].decode()
 
 
 class Session:
     """One Command stream."""
 
-    def __init__(self, agent_id: str, metadata: dict[str, str]):
+    def __init__(self, agent_id: str, metadata: dict[str, str], peer: str = ""):
         self.agent_id = agent_id
         self.metadata = metadata
+        self.peer = peer
         self.outgoing: queue.Queue = queue.Queue()
         self.acks = 0
         self.closed = threading.Event()
@@ -107,9 +123,11 @@ class Session:
 
 
 class MockConsole:
-    def __init__(self, *, refuse: grpc.StatusCode | None = None):
+    def __init__(self, *, refuse: grpc.StatusCode | None = None, tls: ServerTls | None = None,
+                 port: int = 0):
         self.p = load_protos()
         self.refuse = refuse
+        self.tls = tls
         self.events: list[Event] = []
         self.sessions: list[Session] = []
         self._cv = threading.Condition()
@@ -118,7 +136,13 @@ class MockConsole:
             options=[("grpc.max_receive_message_length", 64 * 1024 * 1024)],
         )
         self._server.add_generic_rpc_handlers(self._handlers())
-        self.port = self._server.add_insecure_port("127.0.0.1:0")
+        if tls is None:
+            self.port = self._server.add_insecure_port(f"127.0.0.1:{port}")
+        else:
+            creds = grpc.ssl_server_credentials(
+                [(tls.key.read_bytes(), tls.cert.read_bytes())],
+                root_certificates=tls.ca.read_bytes(), require_client_auth=True)
+            self.port = self._server.add_secure_port(f"127.0.0.1:{port}", creds)
         self._server.start()
 
     @property
@@ -131,7 +155,9 @@ class MockConsole:
         for k in list(env):
             if k.startswith("NSOLID_"):
                 del env[k]
-        env.update({"NSOLID_GRPC": self.address, "NSOLID_GRPC_INSECURE": "1"})
+        env["NSOLID_GRPC"] = self.address
+        if self.tls is None:
+            env["NSOLID_GRPC_INSECURE"] = "1"
         env.update(extra)
         return env
 
@@ -203,7 +229,8 @@ class MockConsole:
     def _record(self, method: str, context: grpc.ServicerContext, message: Any) -> None:
         md = {k: v for k, v in context.invocation_metadata()}
         with self._cv:
-            self.events.append(Event(method, md.get("nsolid-agent-id", ""), md, message))
+            self.events.append(
+                Event(method, md.get("nsolid-agent-id", ""), md, message, peer=_peer(context)))
             self._cv.notify_all()
 
     def _check(self, context: grpc.ServicerContext) -> bool:
@@ -239,7 +266,7 @@ class MockConsole:
         def command(request_iterator, context):
             self._check(context)
             md = {k: v for k, v in context.invocation_metadata()}
-            session = Session(md.get("nsolid-agent-id", ""), md)
+            session = Session(md.get("nsolid-agent-id", ""), md, _peer(context))
             with self._cv:
                 self.sessions.append(session)
                 self._cv.notify_all()

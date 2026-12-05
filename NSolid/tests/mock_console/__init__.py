@@ -6,6 +6,7 @@ export: N|Solid's own and OTLP metrics, traces and logs. Modeled on the
 behavior of N|Solid's test/common/nsolid-grpc-agent, written anew.
 """
 
-from .server import Event, MockConsole, Session, load_protos
+from .pki import Pki
+from .server import Event, MockConsole, ServerTls, Session, load_protos
 
-__all__ = ["Event", "MockConsole", "Session", "load_protos"]
+__all__ = ["Event", "MockConsole", "Pki", "ServerTls", "Session", "load_protos"]

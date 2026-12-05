@@ -261,6 +261,7 @@ Agent::Agent(Config config, RuntimeInfo runtime, PythonBridge* bridge, std::stri
       runtime_(std::move(runtime)),
       bridge_(bridge),
       host_(ReadHostInfo()),
+      channel_options_(ReadChannelOptions(config, "nsolid-python/" NSOLID_AGENT_VERSION)),
       config_(std::move(config)),
       impl_(new Impl) {
   impl_->wake_op.fn = [this](bool) {
@@ -386,7 +387,7 @@ bool Agent::Connect(std::string* error) {
   Endpoint endpoint;
   if (!ResolveEndpoint(cfg, &endpoint, error)) return false;
   impl_->endpoint = endpoint;
-  impl_->channel = MakeChannel(endpoint, cfg, "nsolid-python/" NSOLID_AGENT_VERSION);
+  impl_->channel = MakeChannel(endpoint, cfg, channel_options_);
   impl_->nsolid = ga::NSolidService::NewStub(impl_->channel);
   impl_->metrics = otlp_metrics::MetricsService::NewStub(impl_->channel);
   cur_endpoint_ = endpoint.target + (endpoint.tls ? "/tls" : "/plain") + endpoint.saas;

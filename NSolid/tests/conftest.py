@@ -22,7 +22,8 @@ def console():
 class Agent:
     """A Python process with the agent, connected to the mock Console."""
 
-    def __init__(self, console: MockConsole, argv: list[str], env: dict[str, str]):
+    def __init__(self, console: MockConsole, argv: list[str], env: dict[str, str],
+                 cwd: str | None = None):
         self.console = console
         full_env = console.env(NSOLID_INTERVAL="200", NSOLID_APPNAME="conformance")
         full_env.update(env)
@@ -35,7 +36,7 @@ class Agent:
                 filter(None, [run, extra, full_env.get("PYTHONPATH")]))
         self.proc = subprocess.Popen(
             argv, env=full_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True,
+            stderr=subprocess.PIPE, text=True, cwd=cwd,
         )
         self._session = None
 
@@ -80,11 +81,12 @@ def agent(console):
     started: list[Agent] = []
 
     def start(code: str = WAIT, args: list[str] | None = None, script: str | None = None,
-              **env: str) -> Agent:
-        """A process running code with -c, or a script; env adds variables (None removes)."""
+              cwd: str | None = None, using: MockConsole | None = None, **env: str) -> Agent:
+        """A process running code with -c, or a script; env adds variables (None
+        removes). using: another Console than the console fixture."""
         argv = [PYTHON, *(args or [])]
         argv += [script] if script else ["-c", textwrap.dedent(code)]
-        a = Agent(console, argv, env)
+        a = Agent(using or console, argv, env, cwd)
         started.append(a)
         return a
 

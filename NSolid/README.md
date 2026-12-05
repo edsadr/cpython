@@ -69,7 +69,8 @@ follow N|Solid's.
 | `NSOLID_SAAS` | `saas` | | An ingest token. Turns the agent on, and decides where to connect. |
 | `NSOLID_GRPC_INSECURE` | `grpcInsecure` | `false` | Plaintext instead of TLS. |
 | `NSOLID_GRPC_CERTS` | `grpcCerts` | system's | A CA bundle (PEM) for the Console's certificate. |
-| `NSOLID_GRPC_CLIENT_CERT`, `NSOLID_GRPC_CLIENT_KEY` | `grpcClientCert`, `grpcClientKey` | | A client certificate and its key (PEM files), for mutual TLS. |
+| `NSOLID_GRPC_CLIENT_CERT`, `NSOLID_GRPC_CLIENT_KEY` | `grpcClientCert`, `grpcClientKey` | | A client certificate and its key (PEM files), for mutual TLS. The agent reads them, and the CA bundle, again every minute: a renewed certificate is used from the next connection. Replace the files atomically (write elsewhere, then rename). |
+| `NSOLID_GRPC_KEYLOG` | `grpcKeylogFile` | | Set and not `0`: TLS session keys go to `nsolid-tls-keylog-<pid>.log` in the directory the process started in, for Wireshark. For debugging only. |
 | `NSOLID_APPNAME` (or `NSOLID_APP`) | `app` | `[project]` name, else the script's or module's name | The application's name. |
 | | `appVersion` | `[project]` version | Its version. |
 | `NSOLID_TAGS` | `tags` | | Comma-separated tags. |

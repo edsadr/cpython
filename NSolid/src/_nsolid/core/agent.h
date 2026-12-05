@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/channel.h"
 #include "core/config.h"
 #include "core/otlp.h"
 #include "core/process.h"
@@ -145,6 +146,7 @@ class Agent {
   const RuntimeInfo runtime_;
   PythonBridge* const bridge_;
   HostInfo host_;
+  const ChannelOptions channel_options_;
 
   mutable std::mutex config_mu_;
   Config config_;
