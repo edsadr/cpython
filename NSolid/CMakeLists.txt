@@ -90,8 +90,10 @@ python_add_library(_nsolid MODULE WITH_SOABI
   src/_nsolid/py/attach.cc
   src/_nsolid/py/gc.cc
   src/_nsolid/py/hooks.cc
+  src/_nsolid/py/selfread.c
   src/_nsolid/py/worker.cc)
 target_link_libraries(_nsolid PRIVATE nsolid_core)
+set_target_properties(_nsolid PROPERTIES C_STANDARD 11 C_VISIBILITY_PRESET hidden)
 set_target_properties(_nsolid PROPERTIES
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_compile_options(_nsolid PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
