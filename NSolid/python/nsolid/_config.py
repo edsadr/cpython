@@ -29,6 +29,7 @@ _STRINGS = {
     "NSOLID_GRPC_KEYLOG": "grpcKeylogFile",
     "NSOLID_HOSTNAME": "hostname",
     "NSOLID_ENV": "env",
+    "NSOLID_LOG_LEVEL": "logLevel",
 }
 _BOOLS = {
     "NSOLID_GRPC_INSECURE": "grpcInsecure",

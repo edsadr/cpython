@@ -28,6 +28,12 @@
 namespace grpcagent {
 class PackagesBody;
 }
+namespace opentelemetry::proto::logs::v1 {
+class LogRecord;
+}
+namespace opentelemetry::proto::trace::v1 {
+class Span;
+}
 
 namespace nsolid {
 
@@ -76,6 +82,10 @@ struct AgentStatus {
   uint64_t exports_ok = 0;
   uint64_t exports_failed = 0;
   uint64_t metrics_exports = 0;
+  uint64_t logs_sent = 0;  // taken by the Console
+  uint64_t logs_dropped = 0;  // with the queue full
+  uint64_t spans_sent = 0;
+  uint64_t spans_dropped = 0;
 };
 
 class Agent {
@@ -103,6 +113,14 @@ class Agent {
   // Runs fn on T1. False once the agent is stopping.
   bool Post(std::function<void()> fn);
 
+  // A log record or a span for the Console, from any thread. They leave in
+  // batches, a fraction of a second after the first one waiting; while
+  // kTelemetryCap wait, new ones are dropped and counted. scope is the OTLP
+  // instrumentation scope: the logger's name, the tracer's.
+  void AddLog(const std::string& scope, opentelemetry::proto::logs::v1::LogRecord&& record);
+  void AddSpan(const std::string& scope, const std::string& scope_version,
+               opentelemetry::proto::trace::v1::Span&& span);
+
  private:
   class CommandStream;
   struct Call;
@@ -128,6 +146,9 @@ class Agent {
   void ScheduleMetrics();
   void CollectMetrics();
   void SendMetrics();
+  ResourceInfo Resource() const;
+  void ScheduleTelemetry(bool now);
+  void FlushTelemetry();
   void StartProfile(const std::string& request_id, const void* args);  // a grpcagent::ProfileArgs
   void OnProfileDone();
   void SendProfile(const std::map<uint64_t, std::string>& thread_names);
@@ -187,7 +208,7 @@ class Agent {
 
   std::atomic<bool> connected_{false};
   std::atomic<uint64_t> sessions_{0}, commands_{0}, exports_ok_{0}, exports_failed_{0},
-      metrics_exports_{0};
+      metrics_exports_{0}, logs_sent_{0}, logs_dropped_{0}, spans_sent_{0}, spans_dropped_{0};
   std::once_flag stop_once_;
 };
 

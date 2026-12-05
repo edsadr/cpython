@@ -52,7 +52,12 @@ def config() -> dict[str, Any] | None:
     """The running agent's configuration, or None."""
     import _nsolid
 
-    return _nsolid.config()
+    from . import _logs
+
+    c = _nsolid.config()
+    if c is not None:
+        c["logLevel"] = _logs.level_name()
+    return c
 
 
 def update_config(**patch: Any) -> None:
@@ -60,7 +65,19 @@ def update_config(**patch: Any) -> None:
     a key set to None goes back to its default."""
     import _nsolid
 
-    _nsolid.patch(patch)
+    from . import _logs
+
+    if "logLevel" not in patch:
+        _nsolid.patch(patch)
+        return
+    # The Python side's own key: checked first, so a bad patch changes nothing.
+    level = patch.pop("logLevel")
+    _logs.parse_level(level)
+    if _nsolid.agent_id() is None:
+        raise RuntimeError("the agent isn't running")
+    if patch:
+        _nsolid.patch(patch)
+    _logs.set_level(level)
 
 
 def status() -> dict[str, Any] | None:

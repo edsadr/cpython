@@ -10,12 +10,18 @@
 #include "core/channel.h"
 #include "core/log.h"
 #include "nsolid_service.grpc.pb.h"
+#include "opentelemetry/proto/collector/logs/v1/logs_service.grpc.pb.h"
 #include "opentelemetry/proto/collector/metrics/v1/metrics_service.grpc.pb.h"
+#include "opentelemetry/proto/collector/trace/v1/trace_service.grpc.pb.h"
 
 namespace nsolid {
 
 namespace ga = grpcagent;
 namespace otlp_metrics = opentelemetry::proto::collector::metrics::v1;
+namespace otlp_logs = opentelemetry::proto::collector::logs::v1;
+namespace otlp_trace = opentelemetry::proto::collector::trace::v1;
+using opentelemetry::proto::logs::v1::LogRecord;
+using opentelemetry::proto::trace::v1::Span;
 
 namespace {
 
@@ -32,6 +38,11 @@ constexpr uint64_t kProfileDefaultMs = 10000;
 constexpr uint64_t kProfileMaxMs = 3600000;
 // How long a profile waits for Python's thread names before it goes without.
 constexpr uint64_t kThreadNamesWaitMs = 1000;
+// Log records and spans: sent this long after the first one waiting, or at
+// once with a batch's worth; at most this many wait.
+constexpr uint64_t kTelemetryDelayMs = 200;
+constexpr size_t kTelemetryBatch = 512;
+constexpr size_t kTelemetryCap = 4096;
 
 // A pending operation on the completion queue; the tag is the object.
 struct Op {
@@ -76,11 +87,28 @@ struct Agent::Impl {
   std::shared_ptr<grpc::Channel> channel;
   std::unique_ptr<ga::NSolidService::Stub> nsolid;
   std::unique_ptr<otlp_metrics::MetricsService::Stub> metrics;
+  std::unique_ptr<otlp_logs::LogsService::Stub> logs;
+  std::unique_ptr<otlp_trace::TraceService::Stub> traces;
   Endpoint endpoint;
   grpc::Alarm wake;
   FnOp wake_op;
   opentelemetry::proto::metrics::v1::ResourceMetrics last_metrics;
   bool have_metrics = false;
+
+  // Log records and spans waiting for T1, from any thread.
+  struct PendingLog {
+    std::string scope;
+    LogRecord record;
+  };
+  struct PendingSpan {
+    std::string scope, scope_version;
+    Span span;
+  };
+  std::mutex telemetry_mu;
+  std::vector<PendingLog> logs_waiting;
+  std::vector<PendingSpan> spans_waiting;
+  bool flush_scheduled = false;  // a flush is posted or on a timer
+  bool flush_now = false;        // one is posted to run at once
 };
 
 // Every RPC but the Command stream: tracked, so Stop() can cancel it.
@@ -338,6 +366,10 @@ AgentStatus Agent::status() const {
   s.exports_ok = exports_ok_;
   s.exports_failed = exports_failed_;
   s.metrics_exports = metrics_exports_;
+  s.logs_sent = logs_sent_;
+  s.logs_dropped = logs_dropped_;
+  s.spans_sent = spans_sent_;
+  s.spans_dropped = spans_dropped_;
   return s;
 }
 
@@ -390,6 +422,8 @@ bool Agent::Connect(std::string* error) {
   impl_->channel = MakeChannel(endpoint, cfg, channel_options_);
   impl_->nsolid = ga::NSolidService::NewStub(impl_->channel);
   impl_->metrics = otlp_metrics::MetricsService::NewStub(impl_->channel);
+  impl_->logs = otlp_logs::LogsService::NewStub(impl_->channel);
+  impl_->traces = otlp_trace::TraceService::NewStub(impl_->channel);
   cur_endpoint_ = endpoint.target + (endpoint.tls ? "/tls" : "/plain") + endpoint.saas;
   return true;
 }
@@ -509,7 +543,7 @@ void Agent::ScheduleMetrics() {
   });
 }
 
-void Agent::CollectMetrics() {
+ResourceInfo Agent::Resource() const {
   Config cfg = config();
   ResourceInfo res;
   res.app = cfg.app;
@@ -521,6 +555,11 @@ void Agent::CollectMetrics() {
   res.runtime_description = runtime_.description;
   res.agent_version = NSOLID_AGENT_VERSION;
   res.pid = runtime_.pid;
+  return res;
+}
+
+void Agent::CollectMetrics() {
+  ResourceInfo res = Resource();
   ProcessSample now;
   SampleProcess(host_, &now);
   GcSample gc;
@@ -541,6 +580,124 @@ void Agent::CollectMetrics() {
   impl_->have_metrics = true;
   prev_sample_ = now;
   have_prev_ = true;
+}
+
+void Agent::AddLog(const std::string& scope, LogRecord&& record) {
+  bool schedule = false, now = false;
+  {
+    std::lock_guard<std::mutex> lock(impl_->telemetry_mu);
+    size_t waiting = impl_->logs_waiting.size() + impl_->spans_waiting.size();
+    if (waiting >= kTelemetryCap) {
+      logs_dropped_++;
+      return;
+    }
+    impl_->logs_waiting.push_back({scope, std::move(record)});
+    schedule = !impl_->flush_scheduled;
+    now = waiting + 1 >= kTelemetryBatch && !impl_->flush_now;
+    impl_->flush_scheduled = true;
+    impl_->flush_now = impl_->flush_now || now;
+  }
+  if (schedule || now) ScheduleTelemetry(now);
+}
+
+void Agent::AddSpan(const std::string& scope, const std::string& scope_version, Span&& span) {
+  bool schedule = false, now = false;
+  {
+    std::lock_guard<std::mutex> lock(impl_->telemetry_mu);
+    size_t waiting = impl_->logs_waiting.size() + impl_->spans_waiting.size();
+    if (waiting >= kTelemetryCap) {
+      spans_dropped_++;
+      return;
+    }
+    impl_->spans_waiting.push_back({scope, scope_version, std::move(span)});
+    schedule = !impl_->flush_scheduled;
+    now = waiting + 1 >= kTelemetryBatch && !impl_->flush_now;
+    impl_->flush_scheduled = true;
+    impl_->flush_now = impl_->flush_now || now;
+  }
+  if (schedule || now) ScheduleTelemetry(now);
+}
+
+void Agent::ScheduleTelemetry(bool now) {
+  // From any thread: the timer belongs to T1.
+  Post([this, now] {
+    if (now) {
+      FlushTelemetry();
+    } else {
+      AddTimer(kTelemetryDelayMs, [this] { FlushTelemetry(); });
+    }
+  });
+}
+
+// On T1: everything waiting, in requests of at most kTelemetryBatch records,
+// grouped by instrumentation scope.
+void Agent::FlushTelemetry() {
+  std::vector<Impl::PendingLog> logs;
+  std::vector<Impl::PendingSpan> spans;
+  {
+    std::lock_guard<std::mutex> lock(impl_->telemetry_mu);
+    logs.swap(impl_->logs_waiting);
+    spans.swap(impl_->spans_waiting);
+    impl_->flush_scheduled = false;
+    impl_->flush_now = false;
+  }
+  if (logs.empty() && spans.empty()) return;
+  if (stopping_ || impl_->logs == nullptr) return;
+  ResourceInfo res = Resource();
+
+  for (size_t first = 0; first < logs.size(); first += kTelemetryBatch) {
+    size_t last = std::min(logs.size(), first + kTelemetryBatch);
+    otlp_logs::ExportLogsServiceRequest req;
+    auto* rl = req.add_resource_logs();
+    FillResource(res, rl->mutable_resource());
+    std::map<std::string, opentelemetry::proto::logs::v1::ScopeLogs*> scopes;
+    for (size_t i = first; i < last; i++) {
+      auto& sl = scopes[logs[i].scope];
+      if (sl == nullptr) {
+        sl = rl->add_scope_logs();
+        sl->mutable_scope()->set_name(logs[i].scope);
+      }
+      *sl->add_log_records() = std::move(logs[i].record);
+    }
+    const uint64_t count = last - first;
+    auto* call = new UnaryCall<otlp_logs::ExportLogsServiceResponse>(this);
+    call->ctx.set_compression_algorithm(GRPC_COMPRESS_GZIP);
+    call->done = [this, count](const grpc::Status& s) {
+      if (s.ok()) logs_sent_ += count;
+    };
+    Track(call);
+    call->rpc = impl_->logs->PrepareAsyncExport(&call->ctx, req, &impl_->cq);
+    call->rpc->StartCall();
+    call->rpc->Finish(&call->resp, &call->status, call);
+  }
+
+  for (size_t first = 0; first < spans.size(); first += kTelemetryBatch) {
+    size_t last = std::min(spans.size(), first + kTelemetryBatch);
+    otlp_trace::ExportTraceServiceRequest req;
+    auto* rs = req.add_resource_spans();
+    FillResource(res, rs->mutable_resource());
+    std::map<std::pair<std::string, std::string>, opentelemetry::proto::trace::v1::ScopeSpans*>
+        scopes;
+    for (size_t i = first; i < last; i++) {
+      auto& ss = scopes[{spans[i].scope, spans[i].scope_version}];
+      if (ss == nullptr) {
+        ss = rs->add_scope_spans();
+        ss->mutable_scope()->set_name(spans[i].scope);
+        ss->mutable_scope()->set_version(spans[i].scope_version);
+      }
+      *ss->add_spans() = std::move(spans[i].span);
+    }
+    const uint64_t count = last - first;
+    auto* call = new UnaryCall<otlp_trace::ExportTraceServiceResponse>(this);
+    call->ctx.set_compression_algorithm(GRPC_COMPRESS_GZIP);
+    call->done = [this, count](const grpc::Status& s) {
+      if (s.ok()) spans_sent_ += count;
+    };
+    Track(call);
+    call->rpc = impl_->traces->PrepareAsyncExport(&call->ctx, req, &impl_->cq);
+    call->rpc->StartCall();
+    call->rpc->Finish(&call->resp, &call->status, call);
+  }
 }
 
 void Agent::SendMetrics() {
@@ -817,6 +974,8 @@ void Agent::Exit(const ExitInfo& exit, std::chrono::milliseconds timeout) {
     if (exited_ || stopping_ || impl_->nsolid == nullptr) return finish();
     exited_ = true;
     CancelTimer(metrics_timer_);
+    // What was logged or traced on the way out goes first.
+    FlushTelemetry();
     ga::ExitEvent ev;
     Common(ev.mutable_common(), "", "exit");
     ev.mutable_body()->set_code(exit.code);

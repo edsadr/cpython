@@ -16,10 +16,12 @@
 #include "core/agent.h"
 #include "core/log.h"
 #include "core/process.h"
+#include "opentelemetry/proto/logs/v1/logs.pb.h"
 #include "packages.pb.h"
 #include "py/attach.h"
 #include "py/gc.h"
 #include "py/hooks.h"
+#include "py/otel.h"
 #include "py/sampler.h"
 #include "py/worker.h"
 
@@ -527,13 +529,51 @@ PyObject* Status(PyObject*, PyObject*) {
     s = S().agent->status();
     id = S().agent->id();
   }
-  return Py_BuildValue("{s:s,s:O,s:K,s:K,s:K,s:K,s:K}", "id", id.c_str(), "connected",
-                       s.connected ? Py_True : Py_False, "sessions",
-                       static_cast<unsigned long long>(s.sessions), "commands",
-                       static_cast<unsigned long long>(s.commands), "exports_ok",
-                       static_cast<unsigned long long>(s.exports_ok), "exports_failed",
-                       static_cast<unsigned long long>(s.exports_failed), "metrics_exports",
-                       static_cast<unsigned long long>(s.metrics_exports));
+  using ull = unsigned long long;
+  return Py_BuildValue(
+      "{s:s,s:O,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}", "id", id.c_str(), "connected",
+      s.connected ? Py_True : Py_False, "sessions", static_cast<ull>(s.sessions), "commands",
+      static_cast<ull>(s.commands), "exports_ok", static_cast<ull>(s.exports_ok),
+      "exports_failed", static_cast<ull>(s.exports_failed), "metrics_exports",
+      static_cast<ull>(s.metrics_exports), "logs_sent", static_cast<ull>(s.logs_sent),
+      "logs_dropped", static_cast<ull>(s.logs_dropped), "spans_sent",
+      static_cast<ull>(s.spans_sent), "spans_dropped", static_cast<ull>(s.spans_dropped));
+}
+
+// log(scope, time_ns, observed_ns, severity, severity_text, body, attributes,
+//     trace_id, span_id, flags) -> whether the agent took it
+PyObject* Log(PyObject*, PyObject* args) {
+  PyObject *scope, *severity_text, *body, *attributes;
+  unsigned long long time_ns, observed_ns;
+  int severity;
+  const char *trace_id, *span_id;
+  Py_ssize_t trace_len, span_len;
+  unsigned int flags;
+  if (!PyArg_ParseTuple(args, "UKKiUOOy#y#I", &scope, &time_ns, &observed_ns, &severity,
+                        &severity_text, &body, &attributes, &trace_id, &trace_len, &span_id,
+                        &span_len, &flags))
+    return nullptr;
+  opentelemetry::proto::logs::v1::LogRecord record;
+  record.set_time_unix_nano(time_ns);
+  record.set_observed_time_unix_nano(observed_ns);
+  if (severity >= 0 && severity <= 24) {
+    record.set_severity_number(
+        static_cast<opentelemetry::proto::logs::v1::SeverityNumber>(severity));
+  }
+  record.set_severity_text(nsolid::py::OtlpString(severity_text));
+  nsolid::py::ToAnyValue(body, record.mutable_body());
+  nsolid::py::ToAttributes(attributes, record.mutable_attributes());
+  if (trace_len == 16 && span_len == 8) {
+    record.set_trace_id(trace_id, 16);
+    record.set_span_id(span_id, 8);
+    record.set_flags(flags & 0xff);
+  }
+  std::string scope_name = nsolid::py::OtlpString(scope);
+  // Held across AddLog, so Shutdown() can't destroy the agent under it.
+  std::lock_guard<std::mutex> lock(S().mu);
+  if (!S().agent) Py_RETURN_FALSE;
+  S().agent->AddLog(scope_name, std::move(record));
+  Py_RETURN_TRUE;
 }
 
 PyObject* AgentId(PyObject*, PyObject*) {
@@ -612,6 +652,9 @@ PyMethodDef methods[] = {
     {"config", GetConfig, METH_NOARGS, "The configuration, or None when stopped."},
     {"status", Status, METH_NOARGS, "The connection and its counters, or None when stopped."},
     {"agent_id", AgentId, METH_NOARGS, "The agent's id, or None when stopped."},
+    {"log", Log, METH_VARARGS,
+     "log(scope, time_ns, observed_ns, severity, severity_text, body, attributes, trace_id, "
+     "span_id, flags) -> bool\n\nQueues an OTLP log record for the Console."},
     {"mark", Mark, METH_O, "Records when a start-up phase began."},
     {"hooks", HooksInfo, METH_NOARGS, "What the NodeSource CPython build provides."},
     {"set_exit_error", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(SetExitError)),

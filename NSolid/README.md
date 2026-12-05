@@ -38,6 +38,17 @@ license.
 - **Exit**: the exit code (on NodeSource's build; upstream CPython doesn't
   make it readable), or the uncaught exception and its traceback, or the
   signal.
+- **Logs**: Python's `logging` records at `logLevel` (`WARNING` unless set)
+  and above, as OTLP log records: the message, the level, the logger's name
+  as the instrumentation scope, where it was logged (`code.*`), the thread,
+  the exception (`exception.type`, `exception.message`,
+  `exception.stacktrace`), the `extra=` fields, and the active OpenTelemetry
+  span's ids. The agent adds no handler: a record goes to the Console when a
+  logger hands it to its handlers, after the logger's level and filters, so
+  `logLevel=INFO` sends INFO records only from loggers the application lets
+  INFO through. They leave in batches, a fifth of a second after the first;
+  4,096 at most wait, and the rest are dropped and counted
+  (`nsolid.status()`'s `logs_dropped`).
 - **Source code** of a module the process loaded, when the Console asks.
 - **CPU profiles**, when the Console asks, in V8's `.cpuprofile` format, so
   the Console reads them as Node.js profiles. Each frame is a Python
@@ -77,6 +88,7 @@ follow N|Solid's.
 | `NSOLID_HOSTNAME` | `hostname` | the host's name | The host's name, as the Console shows it. |
 | `NSOLID_ENV` | `env` | `prod` | The environment. |
 | `NSOLID_INTERVAL` | `interval` | `5000` | Milliseconds between metrics. |
+| `NSOLID_LOG_LEVEL` | `logLevel` | `WARNING` | The lowest level of the log records sent: a `logging` level's name or number, or `off`. |
 | `NSOLID_PAUSE_METRICS` | `pauseMetrics` | `false` | Collect metrics without sending them. |
 | `NSOLID_SOURCE_CODE_ENABLED` | `sourceCodeEnabled` | `true` | Let the Console read loaded modules' source. |
 | `NSOLID_DEBUG` | | | The agent's own debug lines, on stderr. |
@@ -131,8 +143,12 @@ out-of-process profiler would, but from inside the process:
 At the end, T2 asks Python for the names of the threads in the profile, for
 a second at most, and T1 streams it to the Console in 64 KiB chunks.
 
-At exit the agent sends the exit event and waits up to two seconds for the
-Console to take it. On upstream CPython it runs from an `atexit` callback; on
+The agent never imports `logging` itself: a finder first on `sys.meta_path`
+waits for the application to import it, then wraps `Logger.callHandlers`. A
+process that never logs pays nothing for it.
+
+At exit the agent sends what is still waiting to be logged, then the exit
+event, and waits up to two seconds for the Console to take it. On upstream CPython it runs from an `atexit` callback; on
 NodeSource's build, from the interpreter's finalize hook, which also gives it
 the exit code.
 
