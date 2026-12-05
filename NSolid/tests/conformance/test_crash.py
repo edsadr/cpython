@@ -71,7 +71,7 @@ def test_abort(console, agent, tmp_path):
     assert 'File "<string>", line 1, in <module>' in body.error.stack
 
 
-def test_a_crash_in_another_thread(console, agent, tmp_path):
+def test_a_crash_in_another_thread(console, agent, tmp_path, runtime):
     code = """
     import ctypes, sys, threading
     def work():
@@ -85,7 +85,9 @@ def test_a_crash_in_another_thread(console, agent, tmp_path):
     rc, _, _ = a.finish(stdin="\n")
     assert rc == -signal.SIGSEGV
     body = console.wait_event("ExportExit", lambda e: e.agent_id == s.agent_id).message.body
-    assert body.error.message.endswith("(crasher)")
+    # Python names its threads for the system from 3.14 on.
+    named = tuple(runtime["version"][:2]) >= (3, 14)
+    assert body.error.message.endswith("(crasher)" if named else ")")
     assert 'File "<string>", line 4, in work' in body.error.stack
     assert "in <module>" not in body.error.stack  # the main thread's frames aren't its
 
