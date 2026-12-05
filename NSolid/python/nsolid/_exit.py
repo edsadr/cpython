@@ -10,19 +10,22 @@ from __future__ import annotations
 import sys
 
 _installed = False
+_SIGINT = 2  # Linux's and macOS's; signal.SIGINT, without importing signal
 
 
 def _record(exc_type, exc, tb) -> None:
-    import _nsolid
+    import _nsolid  # loaded already: the agent's
 
     try:
-        # Not at start: with enum, they cost 5 ms to import.
-        import signal
+        if exc_type is not None and issubclass(exc_type, KeyboardInterrupt):
+            # Nothing imported first: on 3.12, a module run from here makes
+            # Python forget the KeyboardInterrupt and exit with 1 instead of
+            # by SIGINT.
+            _nsolid.set_exit_error(_SIGINT, "SIGINT", "KeyboardInterrupt", "")
+            return
+        # Not at start: it costs milliseconds to import.
         import traceback
 
-        if exc_type is not None and issubclass(exc_type, KeyboardInterrupt):
-            _nsolid.set_exit_error(int(signal.SIGINT), "SIGINT", "KeyboardInterrupt", "")
-            return
         message = "".join(traceback.format_exception_only(exc_type, exc)).strip()
         stack = "".join(traceback.format_exception(exc_type, exc, tb))
         _nsolid.set_exit_error(1, "", message, stack)
