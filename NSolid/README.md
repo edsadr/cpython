@@ -259,3 +259,6 @@ The processes run pytest's own Python, with the installed wheel. To test a
 build tree instead, set `NSOLID_TEST_PYTHONPATH` to the build directory and
 `python/`; to test another interpreter, such as NodeSource's build, which has
 no grpcio, set `NSOLID_TEST_PYTHON` to it (`NSOLID.md` at the fork's root).
+
+`python -m mock_console` (from `tests/`) runs the mock Console on its own
+and prints its address, for pointing an agent at it by hand.

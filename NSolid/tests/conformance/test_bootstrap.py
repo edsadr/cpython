@@ -9,6 +9,16 @@ from conftest import PYTHON
 INSTALLED = not os.environ.get("NSOLID_TEST_PYTHONPATH")
 
 
+def without_site_path() -> str:
+    """Where the agent is for a python -S: the build tree, or the installed
+    wheel's site-packages, which -S leaves off sys.path."""
+    if extra := os.environ.get("NSOLID_TEST_PYTHONPATH"):
+        return extra
+    return subprocess.check_output(
+        [PYTHON, "-c", "import sysconfig; print(sysconfig.get_paths()['platlib'])"],
+        text=True).strip()
+
+
 def run(code: str, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
     full = {k: v for k, v in os.environ.items() if not k.startswith("NSOLID_")}
     if extra := os.environ.get("NSOLID_TEST_PYTHONPATH"):
@@ -63,7 +73,7 @@ HEAVY = ("importlib.metadata", "typing", "pathlib", "traceback", "enum", "loggin
 def test_importing_the_bootstrap_is_cheap():
     code = ("import sys; before = set(sys.modules); import nsolid._bootstrap; "
             f"print(sorted(m for m in {HEAVY!r} if m in sys.modules and m not in before))")
-    r = run(code, {}, "-S")
+    r = run(code, {"PYTHONPATH": without_site_path()}, "-S")
     assert r.stdout.strip() == "[]", r.stderr
 
 
@@ -72,8 +82,7 @@ def test_starting_the_agent_is_cheap(console, tmp_path):
     code = ("import sys; before = set(sys.modules); import nsolid; nsolid.start(); "
             f"print(sorted(m for m in {HEAVY!r} if m in sys.modules and m not in before))")
     full = {k: v for k, v in console.env().items()}
-    if extra := os.environ.get("NSOLID_TEST_PYTHONPATH"):
-        full["PYTHONPATH"] = extra
+    full["PYTHONPATH"] = without_site_path()
     r = subprocess.run([PYTHON, "-S", "-c", code], env=full, capture_output=True, text=True,
                        timeout=30, cwd=tmp_path)
     assert r.stdout.strip() == "[]", r.stderr
