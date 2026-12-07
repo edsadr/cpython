@@ -12,6 +12,12 @@ class Provider:
 
         return inventory.packages()
 
+    def heap_census(self, max_types: int) -> bytes:
+        """Live objects by type, as cpython.heapcensus JSON."""
+        from . import _heap
+
+        return _heap.census_json(max_types)
+
     def source_code(self, path: str) -> bytes | None:
         """A Python source file's bytes, only if this process loaded it."""
         if not path.endswith(".py"):

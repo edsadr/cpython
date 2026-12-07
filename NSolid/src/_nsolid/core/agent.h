@@ -77,6 +77,11 @@ class PythonBridge {
   virtual std::unique_ptr<StackSampler> NewSampler(std::string* error) = 0;
   // Python's thread names by native id. On T2.
   virtual std::map<uint64_t, std::string> ThreadNames() = 0;
+  // Live objects by type, as cpython.heapcensus JSON. On T2.
+  virtual bool HeapCensus(uint32_t max_types, std::string* json, std::string* error) {
+    *error = "no heap census here";
+    return false;
+  }
 
   // asyncio's loops, from T1 without the GIL (py/loop.h).
   virtual void ReadLoops(std::vector<LoopThread>* out) {}
@@ -180,6 +185,13 @@ class Agent {
   void StartProfile(const std::string& request_id, const void* args);  // a grpcagent::ProfileArgs
   void OnProfileDone();
   void SendProfile(const std::map<uint64_t, std::string>& thread_names);
+  // A heap census: taken on T2, sent from T1.
+  void StartHeapCensus(const std::string& request_id, const void* args);  // a grpcagent::ProfileArgs
+  // One Asset stream, data cut in chunks. format and metadata (a serialized
+  // google.protobuf.Struct) go on the first message, the times on the last.
+  void SendAsset(const std::string& request_id, const std::string& command, uint64_t thread_id,
+                 const std::string& data, const std::string& format, const std::string& metadata,
+                 uint64_t start_unix_ms, uint64_t end_unix_ms);
   // Continuous CPU profiling: on or off as contCpuProfile says, restarted
   // when contCpuProfileInterval changes.
   void UpdateContinuous();
@@ -258,6 +270,8 @@ class Agent {
   uint64_t profile_token_ = 0;
   // Python's names for the threads, as they were when the profile started.
   std::map<uint64_t, std::string> profile_names_;
+  // A heap census given to T2 and not sent yet.
+  bool census_running_ = false;
   // The continuous profiler, while contCpuProfile is on.
   std::unique_ptr<ContinuousProfiler> continuous_;
   uint64_t continuous_interval_ = 0;

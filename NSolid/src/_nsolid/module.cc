@@ -27,6 +27,7 @@
 #include "py/attach.h"
 #include "py/crash.h"
 #include "py/gc.h"
+#include "py/heap.h"
 #include "py/hooks.h"
 #include "py/loop.h"
 #include "py/otel.h"
@@ -229,6 +230,23 @@ class Bridge : public nsolid::PythonBridge {
     } else {
       *error = "source_code() returns bytes or None";
     }
+    Py_DECREF(r);
+    return ok;
+  }
+
+  bool HeapCensus(uint32_t max_types, std::string* json, std::string* error) override {
+    if (provider_ == nullptr) {
+      *error = "no census provider";
+      return false;
+    }
+    PyObject* r = PyObject_CallMethod(provider_, "heap_census", "I", max_types);
+    if (r == nullptr) {
+      *error = TakeError();
+      return false;
+    }
+    bool ok = PyBytes_Check(r);
+    if (ok) json->assign(PyBytes_AS_STRING(r), PyBytes_GET_SIZE(r));
+    else *error = "heap_census() returns bytes";
     Py_DECREF(r);
     return ok;
   }
@@ -888,6 +906,8 @@ PyMethodDef methods[] = {
      "Restarts the agent with its id; returns it."},
     {"_after_fork_child", AfterForkChild, METH_NOARGS,
      "Starts a new agent with a new id; returns it."},
+    {"_heap_census", nsolid::py::HeapCensus, METH_NOARGS,
+     "Live objects by type: (rows, tracked, untracked), rows of (type, count, size)."},
     {"_sample_stacks", SampleStacks, METH_NOARGS,
      "Every thread's stack as the CPU profiler reads it, for tests."},
     {"_loop_codes", reinterpret_cast<PyCFunction>(nsolid::py::LoopCodes), METH_FASTCALL,

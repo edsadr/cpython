@@ -1107,6 +1107,8 @@ void Agent::OnCommand(const void* raw) {
     });
   } else if (cmd == "profile") {
     StartProfile(rid, &req.args().profile());
+  } else if (cmd == "heap_census") {
+    StartHeapCensus(rid, &req.args().profile());
   } else if (cmd == "heap_profile" || cmd == "heap_sampling" || cmd == "snapshot") {
     SendAssetError(rid, cmd, req.args().profile().thread_id(), 404,
                    cmd + " is not available for Python yet");
@@ -1209,27 +1211,74 @@ void Agent::SendProfile(const std::map<uint64_t, std::string>& thread_names) {
   profile_token_++;
   profiler->Stop();  // its thread has ended or is ending
   const std::string json = profiler->Json(thread_names);
+  SendAsset(profile_request_id_, "profile", profile_thread_, json, "v8.cpuprofile",
+            profile_metadata_, profiler->start_unix_ms(), profiler->end_unix_ms());
+  Debug("profile %s: %zu samples, %zu bytes", profile_request_id_.c_str(), profiler->samples(),
+        json.size());
+}
+
+void Agent::SendAsset(const std::string& rid, const std::string& cmd, uint64_t thread_id,
+                      const std::string& data, const std::string& format,
+                      const std::string& metadata, uint64_t start_unix_ms,
+                      uint64_t end_unix_ms) {
   auto* call = new StreamCall<ga::Asset>(this);
-  for (size_t at = 0; at < json.size() || at == 0; at += kAssetChunk) {
+  for (size_t at = 0; at < data.size() || at == 0; at += kAssetChunk) {
     ga::Asset asset;
-    Common(asset.mutable_common(), profile_request_id_, "profile");
-    asset.set_thread_id(profile_thread_);
-    if (at == 0 && !asset.mutable_metadata()->ParseFromString(profile_metadata_))
-      asset.clear_metadata();
-    asset.set_data(json.substr(at, kAssetChunk));
-    if (at + kAssetChunk >= json.size()) {
+    Common(asset.mutable_common(), rid, cmd);
+    asset.set_thread_id(thread_id);
+    if (at == 0) {
+      if (!asset.mutable_metadata()->ParseFromString(metadata)) asset.clear_metadata();
+      if (!format.empty()) asset.set_format(format);
+    }
+    asset.set_data(data.substr(at, kAssetChunk));
+    if (at + kAssetChunk >= data.size()) {
       asset.set_complete(true);
-      asset.set_duration(profiler->end_unix_ms() - profiler->start_unix_ms());
-      asset.set_start_ts(static_cast<double>(profiler->start_unix_ms()));
-      asset.set_end_ts(static_cast<double>(profiler->end_unix_ms()));
+      asset.set_duration(end_unix_ms - start_unix_ms);
+      asset.set_start_ts(static_cast<double>(start_unix_ms));
+      asset.set_end_ts(static_cast<double>(end_unix_ms));
     }
     call->messages.push_back(std::move(asset));
   }
-  Debug("profile %s: %zu samples, %zu bytes", profile_request_id_.c_str(), profiler->samples(),
-        json.size());
   Track(call);
   call->rpc = impl_->nsolid->PrepareAsyncExportAsset(&call->ctx, &call->resp, &impl_->cq);
   call->rpc->StartCall(call);
+}
+
+// The census walks the heap holding the GIL, on T2; T1 sends it. One at a
+// time: a second would only wait behind the first for the same answer.
+void Agent::StartHeapCensus(const std::string& rid, const void* args_ptr) {
+  const auto& args = *static_cast<const ga::ProfileArgs*>(args_ptr);
+  const std::string cmd = "heap_census";
+  const uint64_t thread_id = args.thread_id();
+  // Python's threads share one heap: thread 0 stands for it.
+  if (thread_id != 0) {
+    return SendAssetError(rid, cmd, thread_id, 400,
+                          "a heap census covers the whole process: ask for thread 0");
+  }
+  if (census_running_) return SendAssetError(rid, cmd, thread_id, 409, "a heap census is running");
+  std::string metadata;
+  if (!args.metadata().SerializeToString(&metadata)) metadata.clear();
+  const uint32_t max_types = args.heap_census().max_types();
+  census_running_ = true;
+  bool posted = bridge_->Post([this, rid, cmd, thread_id, max_types, metadata] {
+    auto json = std::make_shared<std::string>();
+    std::string error;
+    const uint64_t start_ms = UnixNs() / 1000000;
+    const bool ok = bridge_->HeapCensus(max_types, json.get(), &error);
+    const uint64_t end_ms = UnixNs() / 1000000;
+    Post([this, rid, cmd, thread_id, metadata, json, ok, error, start_ms, end_ms] {
+      census_running_ = false;
+      if (stopping_) return;
+      if (!ok) return SendAssetError(rid, cmd, thread_id, 500, "heap census failed: " + error);
+      SendAsset(rid, cmd, thread_id, *json, "cpython.heapcensus", metadata, start_ms, end_ms);
+      Debug("heap census %s: %zu bytes in %" PRIu64 " ms", rid.c_str(), json->size(),
+            end_ms - start_ms);
+    });
+  });
+  if (!posted) {
+    census_running_ = false;
+    SendAssetError(rid, cmd, thread_id, 503, "Python takes no more work");
+  }
 }
 
 void Agent::UpdateContinuous() {

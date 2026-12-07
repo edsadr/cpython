@@ -124,6 +124,31 @@ license.
   answers. Off Linux, every thread counts as on a CPU, so the profile is of
   wall time.
 
+- **Heap censuses**, when the Console asks (`heap_census`): live objects
+  counted and sized by type, as one `cpython.heapcensus` JSON document (the
+  Asset's `format`). The walk starts from the objects the garbage collector
+  tracks, the ones `gc.get_objects()` returns, and adds the objects they
+  hold that it doesn't: `str`, `bytes`, `int`, `float`, and tuples and dicts
+  of those, a dict's `str` keys included. Objects only C code holds are left
+  out. A size is `sys.getsizeof()`'s, the object alone, not what it holds;
+  a type whose `__sizeof__` is Python code counts its basic size instead,
+  as the census runs none of the application's code. Types are named
+  `module.qualname` (`str` for builtins), largest total size first, up to
+  `max_types` (200 unless set, 10,000 at most) with the rest summed under
+  `rest`. A census holds no object's contents, so `redacted` changes
+  nothing. It covers the whole process, so `thread_id` must be 0 (else a
+  400); one runs at a time (another gets a 409). The application waits
+  while it runs, about 0.2 us an object: 0.6 seconds for 2.7 million.
+
+  ```json
+  {"format": "cpython.heapcensus", "version": 1, "takenAt": 1765000000000,
+   "durationMs": 9.8, "python": "3.12.3", "objects": 35305, "bytes": 3120542,
+   "tracked": 10054, "untracked": 25251,
+   "types": [{"name": "str", "count": 23142, "size": 1201892},
+             {"name": "__main__.Leaky", "count": 5000, "size": 240000}],
+   "rest": {"types": 55, "count": 7163, "size": 1678650}}
+  ```
+
 Heap profiles, heap sampling and snapshots answer "not available for Python
 yet" until a later release.
 
@@ -192,7 +217,8 @@ linked into the extension module `_nsolid` with nothing exported but
   It reads asyncio's loops on the same kind of tick, against
   `blockedLoopThreshold` (below).
 - **T2**, the Python worker, attaches to the interpreter only to run what
-  needs it (the package inventory, source code), then detaches.
+  needs it (the package inventory, source code, a heap census), then
+  detaches.
 
 asyncio is timed through `sys.monitoring` (PEP 669), once the application
 imports it. The agent takes tool id 3 or 4, whichever is free, and asks for
