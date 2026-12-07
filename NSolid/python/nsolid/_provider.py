@@ -30,6 +30,19 @@ class Provider:
 
         return _heap.profile_stop()
 
+    def heap_sampling_start(self, interval: int, depth: int) -> str | None:
+        """Starts heap sampling: None, or why it can't. 0 leaves interval
+        or depth to the agent."""
+        from . import _heap
+
+        return _heap.sampling_start(interval, depth)
+
+    def heap_sampling_stop(self) -> bytes:
+        """Ends it: the sampled allocations still live, as .heapprofile JSON."""
+        from . import _heap
+
+        return _heap.sampling_stop()
+
     def heap_profile_abort(self) -> None:
         # Only if a profile could have started: no import at exit otherwise.
         heap = sys.modules.get(__package__ + "._heap")

@@ -72,6 +72,14 @@ int nsolid_unwind_gil(nsolid_gil* out);
  * read. */
 uint64_t nsolid_unwind_native_id(uint64_t tstate);
 
+/* The calling thread's Python frames, innermost first: their code objects,
+ * at most max. With the GIL (its thread state attached), so the stack can't
+ * change under the walk: it is read in place, not through selfread.h, and
+ * needs no init. For the heap sampler's allocator hook, which can afford no
+ * system call and must allocate nothing. 0 if the thread has no thread state
+ * or no frame, or runs in a subinterpreter; -1 on a free-threaded build. */
+int nsolid_unwind_own(uint64_t* codes, int max);
+
 /* A str as UTF-8: its length, or -1. At most len bytes are written; the
  * length is the whole string's. */
 int64_t nsolid_unwind_str(uint64_t str, char* buf, size_t len);

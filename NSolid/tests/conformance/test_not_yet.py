@@ -1,11 +1,10 @@
-"""Mirrors N|Solid's test-grpc-heap-sampling.mjs and test-grpc-snapshot.mjs,
-for what the Python agent doesn't do yet: each replies with one Asset
-carrying a 404."""
+"""Mirrors N|Solid's test-grpc-snapshot.mjs, for what the Python agent
+doesn't do yet: it replies with one Asset carrying a 404."""
 
 import pytest
 
 
-@pytest.mark.parametrize("command", ["heap_sampling", "snapshot"])
+@pytest.mark.parametrize("command", ["snapshot"])
 def test_replies_not_available(console, agent, command):
     a = agent()
     rid = console.command(a.session(), command, profile={"thread_id": 0, "duration": 100})

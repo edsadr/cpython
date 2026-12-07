@@ -96,6 +96,7 @@ python_add_library(_nsolid MODULE WITH_SOABI
   src/_nsolid/py/crash.cc
   src/_nsolid/py/gc.cc
   src/_nsolid/py/heap.cc
+  src/_nsolid/py/heapsample.cc
   src/_nsolid/py/hooks.cc
   src/_nsolid/py/loop.cc
   src/_nsolid/py/otel.cc
@@ -109,6 +110,18 @@ set_target_properties(_nsolid PROPERTIES
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_compile_options(_nsolid PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 target_compile_options(nsolid_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+# The heap sampling hooks read thread-local state on every allocation. On
+# x86-64 the default TLS model calls __tls_get_addr for each read; TLS
+# descriptors make it a load. (They are the default on arm64.)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT APPLE AND NOT WIN32)
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag(-mtls-dialect=gnu2 NSOLID_HAVE_TLSDESC)
+  if(NSOLID_HAVE_TLSDESC)
+    set_source_files_properties(src/_nsolid/py/heapsample.cc
+      PROPERTIES COMPILE_OPTIONS -mtls-dialect=gnu2)
+  endif()
+endif()
 
 # Only PyInit__nsolid leaves the extension.
 if(APPLE)

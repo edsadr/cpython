@@ -1,6 +1,8 @@
-"""The heap census: live objects counted and sized by type, for the Console's
-heap_census command. The native walk (src/_nsolid/py/heap.cc) counts; this
-names the types and writes the JSON the Console stores.
+"""The Console's heap commands: heap_census (live objects counted and sized
+by type), heap_profile (tracemalloc's live allocations over a window) and
+heap_sampling (the allocator hook's samples). The native code
+(src/_nsolid/py/heap.cc, heapsample.cc) counts and samples; this names
+what it found and writes the JSON the Console stores.
 
 The census names types and their modules, never an object's contents, so it
 is the same whether the request asks for a redacted one or not.
@@ -211,6 +213,94 @@ def sampling_profile(traces) -> dict:
             node = child
         node.self_size += size
     return {"head": root.json(), "samples": []}
+
+
+# --- Heap sampling: the allocator hook --------------------------------------
+#
+# The Console's heap_sampling: src/_nsolid/py/heapsample.cc samples
+# allocations as Python makes them, a sample every interval bytes on
+# average, and keeps each sampled block until it is freed. At the end the
+# ones still live, each standing for about interval bytes, become the same
+# .heapprofile as a heap profile's.
+
+SAMPLING_INTERVAL = 512 * 1024  # N|Solid's default
+SAMPLING_DEPTH = 16  # N|Solid's default
+SAMPLING_MAX_DEPTH = 128
+
+
+def sampling_start(interval: int = 0, depth: int = 0) -> str | None:
+    """Starts heap sampling: None, or why it can't. 0 leaves either to the
+    agent's defaults."""
+    import tracemalloc
+
+    import _nsolid
+
+    if tracemalloc.is_tracing():
+        # Started first, tracemalloc would take the hook out when it stops.
+        return "tracemalloc traces allocations now, so heap sampling can't start"
+    interval = interval if interval > 0 else SAMPLING_INTERVAL
+    depth = min(depth if depth > 0 else SAMPLING_DEPTH, SAMPLING_MAX_DEPTH)
+    return _nsolid._heap_sampling_start(interval, depth)
+
+
+def sampling_stop() -> bytes:
+    """Ends it: what the samples still live stand for, as .heapprofile JSON."""
+    import tracemalloc
+
+    import _nsolid
+
+    nodes, samples, replaced = _nsolid._heap_sampling_stop()
+    # tracemalloc started since wraps the hook, and gives it back when it
+    # stops: frees still reach it. Anything else may have dropped it.
+    if replaced and not tracemalloc.is_tracing():
+        raise RuntimeError("Python's memory allocator was replaced during heap sampling")
+    return json.dumps(sampled_profile(nodes, samples), separators=(",", ":")).encode()
+
+
+def sampling_abort() -> None:
+    import _nsolid
+
+    _nsolid._heap_sampling_abort()
+
+
+def sampled_profile(nodes, samples) -> dict:
+    """The sampler's call tree as V8's SamplingHeapProfile. nodes: (parent
+    index, code object or None, estimated live bytes), parents first; samples:
+    (estimated bytes, node index, ordinal). A subtree with nothing live is
+    left out, as V8 leaves it out. Frames are named as CPU profiles name them."""
+    totals = [n[2] for n in nodes]
+    for i in range(len(nodes) - 1, 0, -1):
+        totals[nodes[i][0]] += totals[i]
+    root = _Node(0, "(root)", "", -1, "0")
+    root.self_size = nodes[0][2] if nodes else 0
+    out: list[_Node | None] = [root] + [None] * (len(nodes) - 1)
+    scripts: dict[str, int] = {}
+    next_id = 1
+    for i in range(1, len(nodes)):
+        parent, code, self_size = nodes[i]
+        if totals[i] == 0 or out[parent] is None:
+            continue
+        if code is None:
+            # Allocated with no Python frame: a thread outside Python, C
+            # code between calls, or a subinterpreter.
+            name, url, line, script = "(program)", "", -1, "0"
+        else:
+            url = code.co_filename
+            if parent == 0 and url.startswith(_AGENT_DIR) and url not in _AGENT_RUNS_APPS:
+                continue  # the agent's own work
+            name, line = code.co_qualname, code.co_firstlineno - 1
+            script = str(scripts.setdefault(url, len(scripts) + 1))
+        node = _Node(next_id, name, url, line, script)
+        next_id += 1
+        node.self_size = self_size
+        out[parent].children[i] = node
+        out[i] = node
+    kept = [
+        {"size": size, "nodeId": out[n].id, "ordinal": ordinal}
+        for size, n, ordinal in samples
+        if out[n] is not None
+    ]
+    return {"head": root.json(), "samples": kept}
 
 
 class _Node:

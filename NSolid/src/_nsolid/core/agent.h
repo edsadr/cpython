@@ -82,16 +82,19 @@ class PythonBridge {
     *error = "no heap census here";
     return false;
   }
-  // A heap profile's window, on T2. Start returns 0, or the error code the
-  // reply carries (409: refused, as when the application traces with
-  // tracemalloc itself) and why. Stop returns what is still live as
-  // .heapprofile JSON.
-  virtual int HeapProfileStart(std::string* error) {
-    *error = "no heap profiles here";
+  // A heap window, on T2: cmd is heap_profile (tracemalloc's) or
+  // heap_sampling (the allocator hook's, a sample every interval bytes on
+  // average, depth frames deep; 0 leaves either to the agent). Start
+  // returns 0, or the error code the reply carries (409: refused, as under
+  // tracemalloc) and why. Stop returns what is still live as .heapprofile
+  // JSON.
+  virtual int HeapWindowStart(const std::string& cmd, uint64_t interval, uint32_t depth,
+                              std::string* error) {
+    *error = cmd + " isn't available here";
     return 404;
   }
-  virtual bool HeapProfileStop(std::string* json, std::string* error) {
-    *error = "no heap profiles here";
+  virtual bool HeapWindowStop(const std::string& cmd, std::string* json, std::string* error) {
+    *error = cmd + " isn't available here";
     return false;
   }
 
@@ -199,10 +202,15 @@ class Agent {
   void SendProfile(const std::map<uint64_t, std::string>& thread_names);
   // A heap census: taken on T2, sent from T1.
   void StartHeapCensus(const std::string& request_id, const void* args);  // a grpcagent::ProfileArgs
-  // A heap profile: started on T2, stopped there once the window ends, sent from T1.
-  void StartHeapProfile(const std::string& request_id, const void* args);  // a grpcagent::ProfileArgs
-  void StopHeapProfile(const std::string& request_id, const std::string& metadata,
-                       uint64_t start_unix_ms);
+  // A heap profile or heap sampling: started on T2, stopped there once the
+  // window ends, sent from T1.
+  void StartHeapWindow(const std::string& request_id, const void* args,  // a grpcagent::ProfileArgs
+                       const std::string& command);
+  void StopHeapWindow(const std::string& request_id, const std::string& command,
+                      const std::string& metadata, uint64_t start_unix_ms);
+  bool& HeapWindowRunning(const std::string& command) {
+    return command == "heap_profile" ? heap_profile_running_ : heap_sampling_running_;
+  }
   // One Asset stream, data cut in chunks. format and metadata (a serialized
   // google.protobuf.Struct) go on the first message, the times on the last.
   void SendAsset(const std::string& request_id, const std::string& command, uint64_t thread_id,
@@ -289,6 +297,7 @@ class Agent {
   // A heap census given to T2 and not sent yet.
   bool census_running_ = false;
   bool heap_profile_running_ = false;
+  bool heap_sampling_running_ = false;
   // The continuous profiler, while contCpuProfile is on.
   std::unique_ptr<ContinuousProfiler> continuous_;
   uint64_t continuous_interval_ = 0;

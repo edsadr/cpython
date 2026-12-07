@@ -251,6 +251,38 @@ int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scr
   return written;
 }
 
+int nsolid_unwind_own(uint64_t* codes, int max) {
+#ifdef Py_GIL_DISABLED
+  (void)codes;
+  (void)max;
+  return -1;
+#else
+#if PY_VERSION_HEX >= 0x030D0000
+  PyThreadState* ts = PyThreadState_GetUnchecked();
+  _PyInterpreterFrame* f = ts != NULL ? ts->current_frame : NULL;
+#else
+  PyThreadState* ts = _PyThreadState_UncheckedGet();
+  _PyInterpreterFrame* f = ts != NULL && ts->cframe != NULL ? ts->cframe->current_frame : NULL;
+#endif
+  /* A subinterpreter's code objects are its own: the agent, in the main
+   * interpreter, keeps none of them. */
+  if (ts == NULL || ts->interp != PyInterpreterState_Main()) return 0;
+  int n = 0;
+  for (; f != NULL && n < max; f = f->previous) {
+    if (f->owner == OWNED_BY_C) continue;
+    uintptr_t code = FRAME_CODE(f);
+    if (code == 0 || Py_TYPE((PyObject*)code) != &PyCode_Type) continue;
+    const PyCodeObject* co = (const PyCodeObject*)code;
+    /* A frame still setting up isn't shown, as in tracebacks. */
+    intptr_t addrq = ((intptr_t)FRAME_INSTR(f) - (intptr_t)(code + CODE_HEADER)) /
+                     (intptr_t)sizeof(_Py_CODEUNIT);
+    if (f->owner != FRAME_OWNED_BY_GENERATOR && addrq < co->_co_firsttraceable) continue;
+    codes[n++] = code;
+  }
+  return n;
+#endif
+}
+
 int nsolid_unwind_gil(nsolid_gil* out) {
   if (!ready || gil == 0) return -1;
   struct _gil_runtime_state g;

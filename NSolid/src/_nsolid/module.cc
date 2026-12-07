@@ -28,6 +28,7 @@
 #include "py/crash.h"
 #include "py/gc.h"
 #include "py/heap.h"
+#include "py/heapsample.h"
 #include "py/hooks.h"
 #include "py/loop.h"
 #include "py/otel.h"
@@ -251,12 +252,16 @@ class Bridge : public nsolid::PythonBridge {
     return ok;
   }
 
-  int HeapProfileStart(std::string* error) override {
+  int HeapWindowStart(const std::string& cmd, uint64_t interval, uint32_t depth,
+                      std::string* error) override {
     if (provider_ == nullptr) {
-      *error = "no heap profile provider";
+      *error = "no heap provider";
       return 500;
     }
-    PyObject* r = PyObject_CallMethod(provider_, "heap_profile_start", nullptr);
+    PyObject* r = cmd == "heap_profile"
+                      ? PyObject_CallMethod(provider_, "heap_profile_start", nullptr)
+                      : PyObject_CallMethod(provider_, "heap_sampling_start", "KI",
+                                            static_cast<unsigned long long>(interval), depth);
     if (r == nullptr) {
       *error = TakeError();
       return 500;
@@ -271,27 +276,29 @@ class Bridge : public nsolid::PythonBridge {
     return code;
   }
 
-  bool HeapProfileStop(std::string* json, std::string* error) override {
+  bool HeapWindowStop(const std::string& cmd, std::string* json, std::string* error) override {
     if (provider_ == nullptr) {
-      *error = "no heap profile provider";
+      *error = "no heap provider";
       return false;
     }
-    PyObject* r = PyObject_CallMethod(provider_, "heap_profile_stop", nullptr);
+    const std::string method = cmd == "heap_profile" ? "heap_profile_stop" : "heap_sampling_stop";
+    PyObject* r = PyObject_CallMethod(provider_, method.c_str(), nullptr);
     if (r == nullptr) {
       *error = TakeError();
       return false;
     }
     bool ok = PyBytes_Check(r);
     if (ok) json->assign(PyBytes_AS_STRING(r), PyBytes_GET_SIZE(r));
-    else *error = "heap_profile_stop() returns bytes";
+    else *error = method + "() returns bytes";
     Py_DECREF(r);
     return ok;
   }
 
   // With the GIL, once the worker and the agent have stopped: a heap
-  // profile they leave behind stops tracing, or tracemalloc would trace
-  // every allocation from then on.
-  void AbortHeapProfile() {
+  // profile or heap sampling they leave behind stops, or every allocation
+  // would be traced or counted from then on.
+  void AbortHeapWindows() {
+    nsolid::py::AbortHeapSampling();
     if (provider_ == nullptr) return;
     PyObject* exc = PyErr_GetRaisedException();
     PyObject* r = PyObject_CallMethod(provider_, "heap_profile_abort", nullptr);
@@ -408,7 +415,7 @@ void Shutdown(const ExitInfo* exit) {
   agent->Stop();
   agent.reset();
   Py_END_ALLOW_THREADS
-  S().bridge.AbortHeapProfile();
+  S().bridge.AbortHeapWindows();
   S().bridge.Release();
 }
 
@@ -548,7 +555,7 @@ PyObject* BeforeFork(PyObject*, PyObject*) {
     nsolid::Debug("gRPC threads still running at fork()");
   Py_END_ALLOW_THREADS
   // Its window ended with the agent: neither side of the fork gets it.
-  S().bridge.AbortHeapProfile();
+  S().bridge.AbortHeapWindows();
   Py_RETURN_NONE;
 }
 
@@ -960,6 +967,12 @@ PyMethodDef methods[] = {
      "Starts a new agent with a new id; returns it."},
     {"_heap_census", nsolid::py::HeapCensus, METH_NOARGS,
      "Live objects by type: (rows, tracked, untracked), rows of (type, count, size)."},
+    {"_heap_sampling_start", reinterpret_cast<PyCFunction>(nsolid::py::HeapSamplingStart),
+     METH_FASTCALL, "Starts heap sampling (interval, depth): None, or why it can't."},
+    {"_heap_sampling_stop", nsolid::py::HeapSamplingStop, METH_NOARGS,
+     "Stops heap sampling: (nodes, samples, replaced)."},
+    {"_heap_sampling_abort", nsolid::py::HeapSamplingAbort, METH_NOARGS,
+     "Stops heap sampling, if it runs, for nothing."},
     {"_sample_stacks", SampleStacks, METH_NOARGS,
      "Every thread's stack as the CPU profiler reads it, for tests."},
     {"_loop_codes", reinterpret_cast<PyCFunction>(nsolid::py::LoopCodes), METH_FASTCALL,

@@ -176,8 +176,33 @@ license.
   window made, 2.6 seconds for 4 million. A process that stops or forks
   during the window stops tracing, and sends nothing.
 
-Heap sampling and snapshots answer "not available for Python yet" until a
-later release.
+- **Heap sampling**, when the Console asks (`heap_sampling`): the same
+  call tree, sampled, for a small part of the cost. A hook on Python's
+  three memory allocators (`PyMem_SetAllocator`) samples about one
+  allocation every `sample_interval` bytes (512 KiB unless set), as
+  N|Solid's does: the gaps between samples are random and exponential, so
+  every byte is as likely to be sampled. A sample keeps the stack of the
+  thread that allocated it, `stack_depth` frames deep (16 unless set, 128
+  at most), until the block is freed. At the end of the window the samples
+  still live become the `.heapprofile`, each standing for the bytes its
+  sampling missed (V8's estimate, `size / (1 - exp(-size / interval))`).
+  Frames are named as in a CPU profile. Allocations with no Python frame
+  (a thread outside Python, or a subinterpreter) are under `(program)`.
+  `flags` changes nothing. As with heap profiles, `thread_id` must be 0
+  (else a 400) and one runs at a time (else a 409). An application tracing
+  with `tracemalloc` gets a 409, since `tracemalloc` started first would
+  take the hook out when it stops; started during the window, it wraps
+  the hook and gives it back, and a heap profile can run then too. If
+  something else replaces the allocator during the window, the reply is a
+  500. Free-threaded builds answer with a 409 for now.
+
+  At the default interval, code that does nothing but allocate runs 15 to
+  25% slower during the window (x86-64, Python 3.12 and 3.14). Each sample
+  costs a stack walk, so a small `sample_interval` costs more: at 4 KiB, 15
+  to 40% slower. Ending the window takes about 2 us for each sample still
+  live, a few milliseconds for each GB left live at the default interval.
+
+Snapshots answer "not available for Python yet" until a later release.
 
 ## Configuration
 
@@ -245,7 +270,7 @@ linked into the extension module `_nsolid` with nothing exported but
   `blockedLoopThreshold` (below).
 - **T2**, the Python worker, attaches to the interpreter only to run what
   needs it (the package inventory, source code, a heap census, the start
-  and end of a heap profile), then detaches.
+  and end of a heap profile or of heap sampling), then detaches.
 
 asyncio is timed through `sys.monitoring` (PEP 669), once the application
 imports it. The agent takes tool id 3 or 4, whichever is free, and asks for
