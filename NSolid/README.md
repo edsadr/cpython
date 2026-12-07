@@ -193,7 +193,10 @@ reported first, then T1 unwinds the loop's thread; the stack goes out only
 if the same callback still runs after the walk, so it is the code that
 blocks, not what ran next. The callback's end then sends its run time to
 T1. Switching `asyncioTracking` off removes the events; their cost is then
-nothing.
+nothing. With them on, on Python 3.12, a callback that does nothing takes
+about 0.3 µs longer, pyperformance's `async_tree_io` runs up to 6% slower,
+its other asyncio benchmarks change no more than their noise, and an
+exception costs what it did without the agent.
 
 A CPU profile runs on a third thread, for the length of the profile. It
 reads the interpreter's stacks 100 times a second without the GIL, as an

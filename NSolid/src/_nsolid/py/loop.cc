@@ -109,18 +109,22 @@ bool IsSelect(PyObject* code) {
   return false;
 }
 
-// A callback's or a select()'s end, by return or by exception.
+// A callback's or a select()'s end, by return or by exception. PY_UNWIND
+// brings every function's here, so the code comes first: a few compares,
+// before the flag and the thread-local slot, which can cost a call.
 void Leave(PyObject* code) {
+  bool run = code == run_code;
+  if (!run && !IsSelect(code)) return;
   if (!enabled.load(std::memory_order_relaxed)) return;
   int i = my_slot;
   if (i < 0) return;
   Slot& s = slots[i];
-  if (code == run_code) {
+  if (run) {
     int d = s.depth.load(std::memory_order_relaxed);
     if (d <= 0) return;  // started before the events were on
     s.depth.store(d - 1, std::memory_order_relaxed);
     if (d == 1) End(s, MonotonicNs());
-  } else if (IsSelect(code)) {
+  } else {
     uint64_t started = s.select_ns.load();
     if (started == 0) return;
     uint64_t now = MonotonicNs();
@@ -195,7 +199,8 @@ PyObject* LoopReturn(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
   Py_RETURN_NONE;
 }
 
-// Every function's unwind comes here: only two compares for those not ours.
+// Every function's unwind comes here: Leave() returns after a few compares
+// for those not ours.
 PyObject* LoopUnwind(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
   if (nargs >= 1) Leave(args[0]);
   Py_RETURN_NONE;
