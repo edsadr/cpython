@@ -149,8 +149,35 @@ license.
    "rest": {"types": 55, "count": 7163, "size": 1678650}}
   ```
 
-Heap profiles, heap sampling and snapshots answer "not available for Python
-yet" until a later release.
+- **Heap profiles**, when the Console asks (`heap_profile`): what the
+  application allocated during the window and still holds at its end, by
+  the stack that allocated it. `tracemalloc` traces every allocation, 64
+  frames deep, from the start of the window (`duration`, 10 seconds unless
+  set, an hour at most) to its end, then stops. What is still live becomes
+  V8's sampling heap profile (the Asset's `format` is `v8.heapprofile`),
+  the call tree N|Solid's heap sampling sends: oldest frame first, each
+  node's `selfSize` the live bytes allocated there. Nothing is sampled:
+  every live allocation counts. Frames are named as in a CPU profile:
+  qualified name, file and first line, from the file's source, since
+  `tracemalloc` keeps only files and lines. A def or class line counts for
+  the code around it, and a lambda or generator expression only when its
+  own statement calls it; one called from elsewhere, such as a lambda kept
+  as a callback, is named for the function around it. The agent's own
+  allocations are left out. It covers the whole process, so `thread_id`
+  must be 0 (else a 400); one runs at a time (another gets a 409), and an
+  application that traces with `tracemalloc` itself gets a 409 too, its
+  tracing left alone. If the application stops `tracemalloc` during the
+  window, the reply is a 500. `track_allocations` changes nothing: every
+  allocation is tracked.
+
+  It is costly: during the window, code that does nothing but allocate runs
+  up to 40 times slower, 22 frames deep (9 times with 1 frame), and at its
+  end the application waits about 0.65 us for each live allocation the
+  window made, 2.6 seconds for 4 million. A process that stops or forks
+  during the window stops tracing, and sends nothing.
+
+Heap sampling and snapshots answer "not available for Python yet" until a
+later release.
 
 ## Configuration
 
@@ -217,8 +244,8 @@ linked into the extension module `_nsolid` with nothing exported but
   It reads asyncio's loops on the same kind of tick, against
   `blockedLoopThreshold` (below).
 - **T2**, the Python worker, attaches to the interpreter only to run what
-  needs it (the package inventory, source code, a heap census), then
-  detaches.
+  needs it (the package inventory, source code, a heap census, the start
+  and end of a heap profile), then detaches.
 
 asyncio is timed through `sys.monitoring` (PEP 669), once the application
 imports it. The agent takes tool id 3 or 4, whichever is free, and asks for

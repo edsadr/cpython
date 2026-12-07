@@ -18,6 +18,24 @@ class Provider:
 
         return _heap.census_json(max_types)
 
+    def heap_profile_start(self) -> str | None:
+        """Starts a heap profile's window: None, or why it can't."""
+        from . import _heap
+
+        return _heap.profile_start()
+
+    def heap_profile_stop(self) -> bytes:
+        """Ends the window: what is still live, as .heapprofile JSON."""
+        from . import _heap
+
+        return _heap.profile_stop()
+
+    def heap_profile_abort(self) -> None:
+        # Only if a profile could have started: no import at exit otherwise.
+        heap = sys.modules.get(__package__ + "._heap")
+        if heap is not None:
+            heap.profile_abort()
+
     def source_code(self, path: str) -> bytes | None:
         """A Python source file's bytes, only if this process loaded it."""
         if not path.endswith(".py"):

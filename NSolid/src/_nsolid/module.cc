@@ -251,6 +251,55 @@ class Bridge : public nsolid::PythonBridge {
     return ok;
   }
 
+  int HeapProfileStart(std::string* error) override {
+    if (provider_ == nullptr) {
+      *error = "no heap profile provider";
+      return 500;
+    }
+    PyObject* r = PyObject_CallMethod(provider_, "heap_profile_start", nullptr);
+    if (r == nullptr) {
+      *error = TakeError();
+      return 500;
+    }
+    int code = 0;
+    if (r != Py_None) {  // why it won't
+      *error = Utf8(r);
+      if (error->empty()) *error = "refused";
+      code = 409;
+    }
+    Py_DECREF(r);
+    return code;
+  }
+
+  bool HeapProfileStop(std::string* json, std::string* error) override {
+    if (provider_ == nullptr) {
+      *error = "no heap profile provider";
+      return false;
+    }
+    PyObject* r = PyObject_CallMethod(provider_, "heap_profile_stop", nullptr);
+    if (r == nullptr) {
+      *error = TakeError();
+      return false;
+    }
+    bool ok = PyBytes_Check(r);
+    if (ok) json->assign(PyBytes_AS_STRING(r), PyBytes_GET_SIZE(r));
+    else *error = "heap_profile_stop() returns bytes";
+    Py_DECREF(r);
+    return ok;
+  }
+
+  // With the GIL, once the worker and the agent have stopped: a heap
+  // profile they leave behind stops tracing, or tracemalloc would trace
+  // every allocation from then on.
+  void AbortHeapProfile() {
+    if (provider_ == nullptr) return;
+    PyObject* exc = PyErr_GetRaisedException();
+    PyObject* r = PyObject_CallMethod(provider_, "heap_profile_abort", nullptr);
+    if (r == nullptr) PyErr_Clear();
+    Py_XDECREF(r);
+    PyErr_SetRaisedException(exc);
+  }
+
   void ReadGc(nsolid::GcSample* out) override { nsolid::py::ReadGc(out); }
   void ReadGil(nsolid::GilSample* out) override { nsolid::py::ReadGil(out); }
 
@@ -359,6 +408,7 @@ void Shutdown(const ExitInfo* exit) {
   agent->Stop();
   agent.reset();
   Py_END_ALLOW_THREADS
+  S().bridge.AbortHeapProfile();
   S().bridge.Release();
 }
 
@@ -497,6 +547,8 @@ PyObject* BeforeFork(PyObject*, PyObject*) {
   if (!nsolid::WaitForThreadsToEnd(kGrpcThreads, std::size(kGrpcThreads), 1000))
     nsolid::Debug("gRPC threads still running at fork()");
   Py_END_ALLOW_THREADS
+  // Its window ended with the agent: neither side of the fork gets it.
+  S().bridge.AbortHeapProfile();
   Py_RETURN_NONE;
 }
 

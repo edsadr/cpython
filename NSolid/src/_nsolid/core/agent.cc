@@ -1109,7 +1109,9 @@ void Agent::OnCommand(const void* raw) {
     StartProfile(rid, &req.args().profile());
   } else if (cmd == "heap_census") {
     StartHeapCensus(rid, &req.args().profile());
-  } else if (cmd == "heap_profile" || cmd == "heap_sampling" || cmd == "snapshot") {
+  } else if (cmd == "heap_profile") {
+    StartHeapProfile(rid, &req.args().profile());
+  } else if (cmd == "heap_sampling" || cmd == "snapshot") {
     SendAssetError(rid, cmd, req.args().profile().thread_id(), 404,
                    cmd + " is not available for Python yet");
   }
@@ -1278,6 +1280,73 @@ void Agent::StartHeapCensus(const std::string& rid, const void* args_ptr) {
   if (!posted) {
     census_running_ = false;
     SendAssetError(rid, cmd, thread_id, 503, "Python takes no more work");
+  }
+}
+
+// A heap profile: tracemalloc traces every allocation through the window,
+// on T2; at its end T2 turns the ones still live into a .heapprofile, and T1
+// sends it. Python's threads share one heap, so thread 0 stands for it. If
+// the agent stops first, the module stops the tracing (module.cc).
+void Agent::StartHeapProfile(const std::string& rid, const void* args_ptr) {
+  const auto& args = *static_cast<const ga::ProfileArgs*>(args_ptr);
+  const std::string cmd = "heap_profile";
+  const uint64_t thread_id = args.thread_id();
+  if (thread_id != 0) {
+    return SendAssetError(rid, cmd, thread_id, 400,
+                          "a heap profile covers the whole process: ask for thread 0");
+  }
+  if (heap_profile_running_) {
+    return SendAssetError(rid, cmd, thread_id, 409, "a heap profile is running");
+  }
+  const uint64_t duration =
+      std::min(args.duration() != 0 ? args.duration() : kProfileDefaultMs, kProfileMaxMs);
+  std::string metadata;
+  if (!args.metadata().SerializeToString(&metadata)) metadata.clear();
+  heap_profile_running_ = true;
+  bool posted = bridge_->Post([this, rid, cmd, duration, metadata] {
+    std::string error;
+    const int code = bridge_->HeapProfileStart(&error);
+    const uint64_t start_ms = UnixNs() / 1000000;
+    Post([this, rid, cmd, duration, metadata, code, error, start_ms] {
+      if (stopping_) return;
+      if (code != 0) {
+        heap_profile_running_ = false;
+        return SendAssetError(rid, cmd, 0, code,
+                              code == 409 ? error : "heap profile failed: " + error);
+      }
+      Debug("heap profile %s: %" PRIu64 " ms", rid.c_str(), duration);
+      AddTimer(duration, [this, rid, metadata, start_ms] {
+        StopHeapProfile(rid, metadata, start_ms);
+      });
+    });
+  });
+  if (!posted) {
+    heap_profile_running_ = false;
+    SendAssetError(rid, cmd, thread_id, 503, "Python takes no more work");
+  }
+}
+
+void Agent::StopHeapProfile(const std::string& rid, const std::string& metadata,
+                            uint64_t start_ms) {
+  const std::string cmd = "heap_profile";
+  bool posted = bridge_->Post([this, rid, cmd, metadata, start_ms] {
+    auto json = std::make_shared<std::string>();
+    std::string error;
+    const uint64_t end_ms = UnixNs() / 1000000;
+    const bool ok = bridge_->HeapProfileStop(json.get(), &error);
+    const uint64_t took_ms = UnixNs() / 1000000 - end_ms;
+    Post([this, rid, cmd, metadata, json, ok, error, start_ms, end_ms, took_ms] {
+      heap_profile_running_ = false;
+      if (stopping_) return;
+      if (!ok) return SendAssetError(rid, cmd, 0, 500, "heap profile failed: " + error);
+      SendAsset(rid, cmd, 0, *json, "v8.heapprofile", metadata, start_ms, end_ms);
+      Debug("heap profile %s: %zu bytes, %" PRIu64 " ms to write", rid.c_str(), json->size(),
+            took_ms);
+    });
+  });
+  if (!posted) {
+    heap_profile_running_ = false;
+    SendAssetError(rid, cmd, 0, 503, "Python takes no more work");
   }
 }
 
