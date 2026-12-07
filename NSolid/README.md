@@ -36,6 +36,9 @@ license.
   (`cpython.gc.*`, plus `gcCount`, `gcFullCount` and the pause summary
   `gcDurUs`), threads and file descriptors. On NodeSource's build, the GIL
   (`cpython.gil.*`): how often threads take it, wait for it, and for how long.
+  On a free-threaded build, `cpython.gil.enabled`: 0 while threads run
+  without the GIL, 1 once an extension that doesn't declare it can run
+  without it has turned it on, for good.
   With asyncio, the main thread's loop under N|Solid's names, as thread 0:
   `loopIdleTime` (nanoseconds waiting for I/O, a running total),
   `loopIterations`, and over the last interval `loopIdlePercent` and
@@ -83,7 +86,8 @@ license.
   the GIL go within the switch interval (`sys.getswitchinterval()`, 5 ms)
   of another thread asking, so a long hold is native code that keeps it: a
   C extension, a `ctypes.PyDLL` call, a long regular expression match. A
-  thread holding the GIL with none waiting isn't reported.
+  thread holding the GIL with none waiting isn't reported. A free-threaded
+  build has holds only once its GIL is on.
 - **Blocked event loops**: an asyncio callback, a task's step included, that
   runs past `blockedLoopThreshold` (200 ms unless set) is a blocked event
   with reason `BLOCKED_REASON_EVENT_LOOP`, as N|Solid's for a blocked libuv

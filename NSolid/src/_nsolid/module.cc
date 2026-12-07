@@ -34,6 +34,7 @@
 #include "py/loop.h"
 #include "py/otel.h"
 #include "py/sampler.h"
+#include "py/unwind.h"
 #include "py/worker.h"
 
 namespace {
@@ -311,7 +312,10 @@ class Bridge : public nsolid::PythonBridge {
   }
 
   void ReadGc(nsolid::GcSample* out) override { nsolid::py::ReadGc(out); }
-  void ReadGil(nsolid::GilSample* out) override { nsolid::py::ReadGil(out); }
+  void ReadGil(nsolid::GilSample* out) override {
+    nsolid::py::ReadGil(out);
+    out->enabled = nsolid_gil_enabled();
+  }
 
   void ReadLoops(std::vector<nsolid::LoopThread>* out) override { nsolid::py::ReadLoops(out); }
   bool MarkLoopReported(int slot, uint64_t serial) override {

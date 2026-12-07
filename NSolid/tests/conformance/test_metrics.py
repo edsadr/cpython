@@ -98,7 +98,7 @@ GIL = {"cpython.gil.acquisitions", "cpython.gil.contended_acquisitions",
        "cpython.gil.forced_switches", "cpython.gil.hold_time", "cpython.gil.wait_time"}
 
 
-def test_gil_only_on_nodesource_build(console, agent):
+def test_gil_only_on_nodesource_build(console, agent, runtime):
     a = agent(code="""
         import sys, threading, _nsolid
         def spin():
@@ -115,6 +115,10 @@ def test_gil_only_on_nodesource_build(console, agent):
     done = time.monotonic()  # the threads have taken the GIL by now
     event = console.wait_event("OtlpMetrics", lambda e: e.agent_id == s.agent_id and e.at > done)
     _, names, _ = metrics_of(event)
+    # Whether the GIL is on, only where it can be off.
+    assert ("cpython.gil.enabled" in names) == runtime["free_threaded"]
+    if runtime["free_threaded"]:
+        assert names["cpython.gil.enabled"].gauge.data_points[0].as_int == 0
     if not hooks:  # upstream CPython has no GIL statistics to read
         assert not GIL & set(names)
         return

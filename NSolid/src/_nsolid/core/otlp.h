@@ -51,6 +51,9 @@ struct GilSample {
   bool present = false;
   uint64_t acquisitions = 0, contended = 0, forced = 0;
   uint64_t wait_ns = 0, hold_ns = 0;
+  // A free-threaded build's: 1 while the GIL is on, 0 while it is off. -1 in
+  // a build with a GIL, where it is always on.
+  int enabled = -1;
 };
 
 // The main thread's asyncio loop: running totals, and the share of the last

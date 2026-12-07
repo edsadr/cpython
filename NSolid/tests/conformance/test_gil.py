@@ -4,11 +4,14 @@ BLOCKED_REASON_GIL_HOLD, once it has held it past gilHoldThreshold, and
 again when it lets go.
 
 The hog calls libc's usleep through ctypes.PyDLL, whose calls keep the GIL,
-as a C extension that never releases it would."""
+as a C extension that never releases it would. A free-threaded build runs
+with its GIL on here (PYTHON_GIL=1), as after an extension turns it on: off,
+there is nothing to hold."""
 
 import textwrap
 import time
 
+import pytest
 from conftest import PYTHON
 
 APP = textwrap.dedent("""\
@@ -39,6 +42,12 @@ HOG_LINE = 10  # hog's call to usleep
 REASON_GIL_HOLD = 2
 
 
+@pytest.fixture
+def gil(runtime):
+    """The environment that gives the process a GIL."""
+    return {"PYTHON_GIL": "1"} if runtime["free_threaded"] else {}
+
+
 def run(agent, tmp_path, mode, hold_ms, **env):
     """Starts the app; returns it, its path, its main thread's native id, and
     when it started to hog the GIL."""
@@ -55,9 +64,9 @@ def run(agent, tmp_path, mode, hold_ms, **env):
     return a, app, holder, started
 
 
-def test_a_long_hold_is_reported_with_the_holders_stack(console, agent, tmp_path):
+def test_a_long_hold_is_reported_with_the_holders_stack(console, agent, tmp_path, gil):
     a, app, holder, started = run(agent, tmp_path, "contended", 1500,
-                                  NSOLID_GIL_HOLD_THRESHOLD="200")
+                                  NSOLID_GIL_HOLD_THRESHOLD="200", **gil)
 
     ev = console.wait_event("ExportBlockedLoop", timeout=5)
     arrived = time.monotonic()
@@ -83,16 +92,25 @@ def test_a_long_hold_is_reported_with_the_holders_stack(console, agent, tmp_path
     assert console.count("ExportBlockedLoop") == 1
 
 
-def test_a_hold_no_thread_waits_for_is_not_reported(console, agent, tmp_path):
-    a, _, _, _ = run(agent, tmp_path, "alone", 800, NSOLID_GIL_HOLD_THRESHOLD="100")
+def test_a_hold_no_thread_waits_for_is_not_reported(console, agent, tmp_path, gil):
+    a, _, _, _ = run(agent, tmp_path, "alone", 800, NSOLID_GIL_HOLD_THRESHOLD="100", **gil)
     assert a.proc.stdout.readline().strip() == "done"
     time.sleep(0.3)
     assert console.count("ExportBlockedLoop") == 0
     assert console.count("ExportUnblockedLoop") == 0
 
 
-def test_a_shorter_hold_than_the_threshold_is_not_reported(console, agent, tmp_path):
-    a, _, _, _ = run(agent, tmp_path, "contended", 300, NSOLID_GIL_HOLD_THRESHOLD="1000")
+def test_a_shorter_hold_than_the_threshold_is_not_reported(console, agent, tmp_path, gil):
+    a, _, _, _ = run(agent, tmp_path, "contended", 300, NSOLID_GIL_HOLD_THRESHOLD="1000", **gil)
+    assert a.proc.stdout.readline().strip() == "done"
+    time.sleep(0.3)
+    assert console.count("ExportBlockedLoop") == 0
+
+
+def test_without_the_gil_nothing_is_held(console, agent, tmp_path, runtime):
+    if not runtime["free_threaded"]:
+        pytest.skip("this build has a GIL")
+    a, _, _, _ = run(agent, tmp_path, "contended", 800, NSOLID_GIL_HOLD_THRESHOLD="100")
     assert a.proc.stdout.readline().strip() == "done"
     time.sleep(0.3)
     assert console.count("ExportBlockedLoop") == 0

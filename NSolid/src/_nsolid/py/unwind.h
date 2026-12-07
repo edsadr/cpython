@@ -68,6 +68,10 @@ int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scr
 /* The GIL's state: 0, or -1 if it can't be read. */
 int nsolid_unwind_gil(nsolid_gil* out);
 
+/* In a free-threaded build: 1 while the main interpreter's GIL is on, 0
+ * while it is off. -1 in a build with a GIL. Needs no init. */
+int nsolid_gil_enabled(void);
+
 /* A thread's native id (threading.get_native_id()), or 0 if it can't be
  * read. */
 uint64_t nsolid_unwind_native_id(uint64_t tstate);

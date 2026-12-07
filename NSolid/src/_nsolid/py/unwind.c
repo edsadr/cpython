@@ -131,6 +131,7 @@ static int CheckDebugOffsets(char* err, size_t len) {
 #ifdef HAVE_TLBC
   SAME(interpreter_frame.tlbc_index, offsetof(_PyInterpreterFrame, tlbc_index));
   SAME(code_object.co_tlbc, offsetof(PyCodeObject, co_tlbc));
+  SAME(interpreter_state.gil_runtime_state_enabled, offsetof(struct _gil_runtime_state, enabled));
 #endif
 #undef SAME
   return 0;
@@ -395,6 +396,16 @@ int nsolid_unwind_gil(nsolid_gil* out) {
   out->requested = request != 0;
 #endif
   return 0;
+}
+
+int nsolid_gil_enabled(void) {
+#ifdef Py_GIL_DISABLED
+  PyInterpreterState* main = PyInterpreterState_Main();
+  if (main == NULL || main->ceval.gil == NULL) return -1;
+  return _Py_atomic_load_int_relaxed(&main->ceval.gil->enabled) != 0;
+#else
+  return -1;
+#endif
 }
 
 uint64_t nsolid_unwind_native_id(uint64_t tstate) {

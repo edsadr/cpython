@@ -234,6 +234,14 @@ void BuildMetrics(const MetricsInput& in, m::ResourceMetrics* out) {
     }
   }
 
+  // A free-threaded build runs without the GIL until an extension that
+  // doesn't declare it can turns it on, for good.
+  if (in.gil != nullptr && in.gil->enabled >= 0) {
+    b.Gauge("cpython.gil.enabled", "1",
+            "Whether the free-threaded build's GIL is on: 1, or 0 while threads run without it.")
+        ->set_as_int(in.gil->enabled);
+  }
+
   if (in.gil != nullptr && in.gil->present) {
     const GilSample& g = *in.gil;
     b.Counter("cpython.gil.acquisitions", "{acquisition}",
