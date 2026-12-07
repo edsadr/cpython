@@ -124,7 +124,12 @@ MATCH = textwrap.dedent("""\
     floor = all(counted.get(t, 0) + made >= seen[t] for t, made in ours.items())
     # gc.get_objects() also has the rows, and the lines' own few objects.
     made = len(objects) - 1 - tracked
-    print(json.dumps({"diff": diff, "floor": floor, "made": made, "rows": len(rows)}))
+    # It leaves out the permanent generation (gc.freeze(), and the objects
+    # 3.12 freezes at startup), which later 3.12 releases also walk for the
+    # census, as 3.13 and later would.
+    frozen = gc.get_freeze_count()
+    print(json.dumps({"diff": diff, "floor": floor, "made": made, "frozen": frozen,
+                      "rows": len(rows)}))
 """)
 
 
@@ -135,7 +140,8 @@ def test_census_counts_match_gc_get_objects(agent):
     doc = json.loads(out)
     assert doc["diff"] == {}
     assert doc["floor"]
-    assert 0 <= doc["made"] <= doc["rows"] + 5
+    made = (doc["made"], doc["made"] + doc["frozen"])
+    assert any(0 <= m <= doc["rows"] + 5 for m in made), doc
 
 
 def test_census_is_for_thread_0(console, agent):
