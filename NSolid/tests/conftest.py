@@ -68,8 +68,9 @@ PYTHON = os.environ.get("NSOLID_TEST_PYTHON") or sys.executable
 @pytest.fixture(scope="session")
 def runtime() -> dict:
     """What the interpreter under test says about itself."""
-    code = ("import json, sys; print(json.dumps({'executable': sys.executable, "
-            "'version': list(sys.version_info[:3])}))")
+    code = ("import json, sys, sysconfig; print(json.dumps({'executable': sys.executable, "
+            "'version': list(sys.version_info[:3]), "
+            "'free_threaded': bool(sysconfig.get_config_var('Py_GIL_DISABLED'))}))")
     return json.loads(subprocess.check_output([PYTHON, "-I", "-c", code], text=True))
 
 # Waits until the test writes a line, then exits: the agent stays up meanwhile.

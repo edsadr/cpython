@@ -116,7 +116,7 @@ def line_of(text):
 
 
 @linux_only
-def test_threads_on_a_cpu_are_profiled(console, agent, tmp_path):
+def test_threads_on_a_cpu_are_profiled(console, agent, runtime, tmp_path):
     a, script, spinner, waiter = launch(agent, tmp_path, "threads", NSOLID_CONT_CPU_PROFILE="1",
                                         NSOLID_CONT_CPU_PROFILE_INTERVAL="1000")
     s = a.session()
@@ -157,8 +157,9 @@ def test_threads_on_a_cpu_are_profiled(console, agent, tmp_path):
     # Waiting isn't CPU time.
     assert len(by_thread.get(str(waiter), [])) <= 2
     # The two busy threads take turns with the GIL: together about one CPU,
-    # 19 samples a second.
-    assert 20 <= len(main) + len(spun) <= 19 * 6
+    # 19 samples a second. Without a GIL, each has a CPU of its own.
+    cpus = 2 if runtime["free_threaded"] else 1
+    assert 20 <= len(main) + len(spun) <= 19 * 6 * cpus
 
 
 def test_off_unless_asked(console, agent, tmp_path):

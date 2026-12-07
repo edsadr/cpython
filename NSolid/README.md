@@ -306,7 +306,9 @@ out-of-process profiler would, but from inside the process:
   offsets the interpreter publishes for debuggers (`_Py_DebugOffsets`), and
   at start it unwinds its own thread and compares with the interpreter.
   Frames a traceback leaves out (entry frames, frames still setting up)
-  stay out.
+  stay out. A free-threaded build (3.14 and later) gives each thread its
+  own copy of a function's bytecode to specialize: a frame names its
+  thread's copy, and its line is read from there.
 - A thread counts as running when Linux says it is (`/proc/self/task/<tid>/stat`):
   threads waiting for I/O, a lock or the GIL aren't sampled.
 - `core/profile.cc` builds the `.cpuprofile`: one sample per running thread

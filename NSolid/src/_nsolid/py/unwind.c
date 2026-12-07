@@ -44,6 +44,14 @@
 #define FRAME_INSTR(f) ((uintptr_t)(f)->prev_instr)
 #endif
 
+/* A free-threaded build gives each thread its own copy of the bytecode to
+ * specialize, from 3.14: a frame's instruction points into its thread's copy,
+ * which the frame names by index into the code object's co_tlbc. Index 0 is
+ * the copy at the end of the code object, as in a build with a GIL. */
+#if defined(Py_GIL_DISABLED) && PY_VERSION_HEX >= 0x030E0000
+#define HAVE_TLBC 1
+#endif
+
 /* Only the frame's fixed part is read, never its locals. */
 #define FRAME_HEADER offsetof(_PyInterpreterFrame, localsplus)
 /* A code object up to its bytecode: every field the profiler needs. */
@@ -58,7 +66,11 @@ static int ready;
 typedef struct {
   uintptr_t code;
   uintptr_t instr;
+  uintptr_t start; /* the bytecode instr points into; 0 if unknown */
   int owner;
+#ifdef HAVE_TLBC
+  int32_t tlbc;
+#endif
 } raw_frame;
 
 static int Read(uintptr_t addr, void* buf, size_t len) {
@@ -94,7 +106,11 @@ static int CheckDebugOffsets(char* err, size_t len) {
     return Fail(err, len, "the interpreter publishes no debug offsets");
   if ((d->version >> 16) != (PY_VERSION_HEX >> 16))
     return Fail(err, len, "the interpreter is another minor version than this wheel's");
-  if (d->free_threaded) return Fail(err, len, "free-threaded builds aren't supported yet");
+#ifdef Py_GIL_DISABLED
+  if (!d->free_threaded) return Fail(err, len, "the interpreter has a GIL and this wheel is free-threaded");
+#else
+  if (d->free_threaded) return Fail(err, len, "the interpreter is free-threaded and this wheel isn't");
+#endif
 #define SAME(field, ours) \
   if (d->field != (uint64_t)(ours)) return Fail(err, len, "the interpreter's " #field " differs");
   SAME(interpreter_state.threads_head, offsetof(PyInterpreterState, threads.head));
@@ -112,6 +128,10 @@ static int CheckDebugOffsets(char* err, size_t len) {
   SAME(code_object.firstlineno, offsetof(PyCodeObject, co_firstlineno));
   SAME(code_object.co_code_adaptive, offsetof(PyCodeObject, co_code_adaptive));
   SAME(pyobject.ob_type, offsetof(PyObject, ob_type));
+#ifdef HAVE_TLBC
+  SAME(interpreter_frame.tlbc_index, offsetof(_PyInterpreterFrame, tlbc_index));
+  SAME(code_object.co_tlbc, offsetof(PyCodeObject, co_tlbc));
+#endif
 #undef SAME
   return 0;
 }
@@ -148,8 +168,8 @@ static int SelfTest(char* err, size_t len) {
 int nsolid_unwind_init(char* err, size_t err_len) {
   /* Again after fork(): the child's main thread is the one that forked. */
   ready = 0;
-#ifdef Py_GIL_DISABLED
-  return Fail(err, err_len, "free-threaded builds aren't supported yet");
+#if defined(Py_GIL_DISABLED) && !defined(HAVE_TLBC)
+  return Fail(err, err_len, "free-threaded builds need CPython 3.14 or later");
 #else
   if ((Py_Version >> 16) != (PY_VERSION_HEX >> 16))
     return Fail(err, err_len, "the interpreter is another minor version than this wheel's");
@@ -190,6 +210,47 @@ int nsolid_unwind_threads(nsolid_pythread* out, int max) {
   return n;
 }
 
+#ifdef HAVE_TLBC
+/* Where each frame's bytecode starts, for frames that run a thread's own
+ * copy. A copy that can't be read leaves the frame's line unknown: the array
+ * of copies grows, and is replaced, as threads start. */
+static void ThreadCopies(raw_frame* raw, int n, const char* codes) {
+  nsolid_read reads[NSOLID_READ_BATCH];
+  int which[NSOLID_READ_BATCH];
+  Py_ssize_t sizes[NSOLID_READ_BATCH];
+  int i = 0;
+  while (i < n) {
+    int k = 0;
+    for (; i < n && k < NSOLID_READ_BATCH; i++) {
+      if (raw[i].tlbc == 0) continue;
+      const PyCodeObject* co = (const PyCodeObject*)(codes + (size_t)i * CODE_SLOT);
+      if ((uintptr_t)co->ob_base.ob_base.ob_type != (uintptr_t)&PyCode_Type) continue;
+      raw[i].start = 0;
+      if (raw[i].tlbc < 0 || co->co_tlbc == NULL) continue;
+      reads[k].addr = (uintptr_t)co->co_tlbc;
+      reads[k].buf = &sizes[k];
+      reads[k].len = sizeof sizes[k];
+      which[k++] = i;
+    }
+    if (k == 0) continue;
+    if (nsolid_selfreadv(reads, (size_t)k) != 0) continue;
+    int m = 0;
+    for (int j = 0; j < k; j++) {
+      int f = which[j];
+      if (raw[f].tlbc >= sizes[j]) continue;
+      const PyCodeObject* co = (const PyCodeObject*)(codes + (size_t)f * CODE_SLOT);
+      reads[m].addr = (uintptr_t)co->co_tlbc + offsetof(_PyCodeArray, entries) +
+                      (uintptr_t)raw[f].tlbc * sizeof(char*);
+      reads[m].buf = &raw[f].start;
+      reads[m].len = sizeof raw[f].start;
+      which[m++] = f;
+    }
+    if (m > 0 && nsolid_selfreadv(reads, (size_t)m) != 0)
+      for (int j = 0; j < m; j++) raw[which[j]].start = 0;
+  }
+}
+#endif
+
 size_t nsolid_unwind_scratch_size(int max) {
   return (size_t)max * (sizeof(raw_frame) + CODE_SLOT) + 16;
 }
@@ -213,6 +274,9 @@ int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scr
       raw[n].code = FRAME_CODE(&h.frame);
       raw[n].instr = FRAME_INSTR(&h.frame);
       raw[n].owner = h.frame.owner;
+#ifdef HAVE_TLBC
+      raw[n].tlbc = h.frame.tlbc_index;
+#endif
       if (raw[n].code != 0) n++;
     }
     f = (uintptr_t)h.frame.previous;
@@ -230,16 +294,25 @@ int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scr
     if (nsolid_selfreadv(reads, (size_t)k) != 0) return -1;
   }
 
+  for (int i = 0; i < n; i++) raw[i].start = raw[i].code + CODE_HEADER;
+#ifdef HAVE_TLBC
+  ThreadCopies(raw, n, codes);
+#endif
+
   int written = 0;
   for (int i = 0; i < n; i++) {
     const PyCodeObject* co = (const PyCodeObject*)(codes + (size_t)i * CODE_SLOT);
     if ((uintptr_t)co->ob_base.ob_base.ob_type != (uintptr_t)&PyCode_Type) continue;
-    uintptr_t start = raw[i].code + CODE_HEADER;
-    intptr_t addrq = ((intptr_t)raw[i].instr - (intptr_t)start) / (intptr_t)sizeof(_Py_CODEUNIT);
     Py_ssize_t units = co->ob_base.ob_size;
-    if (addrq < -1 || addrq >= units) continue;
+    intptr_t addrq = -1;
+    if (raw[i].start != 0) {
+      addrq = ((intptr_t)raw[i].instr - (intptr_t)raw[i].start) / (intptr_t)sizeof(_Py_CODEUNIT);
+      if (addrq < -1 || addrq >= units) continue;
+    }
     /* A frame still setting up isn't shown, as in tracebacks. */
-    if (raw[i].owner != FRAME_OWNED_BY_GENERATOR && addrq < co->_co_firsttraceable) continue;
+    if (raw[i].start != 0 && raw[i].owner != FRAME_OWNED_BY_GENERATOR &&
+        addrq < co->_co_firsttraceable)
+      continue;
     out[written].code = raw[i].code;
     out[written].qualname = (uintptr_t)co->co_qualname;
     out[written].filename = (uintptr_t)co->co_filename;
@@ -252,7 +325,7 @@ int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scr
 }
 
 int nsolid_unwind_own(uint64_t* codes, int max) {
-#ifdef Py_GIL_DISABLED
+#if defined(Py_GIL_DISABLED) && !defined(HAVE_TLBC)
   (void)codes;
   (void)max;
   return -1;
@@ -273,9 +346,18 @@ int nsolid_unwind_own(uint64_t* codes, int max) {
     uintptr_t code = FRAME_CODE(f);
     if (code == 0 || Py_TYPE((PyObject*)code) != &PyCode_Type) continue;
     const PyCodeObject* co = (const PyCodeObject*)code;
+    uintptr_t start = code + CODE_HEADER;
+#ifdef HAVE_TLBC
+    /* The thread is attached, so the array it reads can't be freed under it. */
+    const _PyCodeArray* copies = (const _PyCodeArray*)_Py_atomic_load_ptr_acquire(&co->co_tlbc);
+    if (f->tlbc_index != 0) {
+      if (copies == NULL || f->tlbc_index < 0 || f->tlbc_index >= copies->size) continue;
+      start = (uintptr_t)copies->entries[f->tlbc_index];
+    }
+#endif
     /* A frame still setting up isn't shown, as in tracebacks. */
-    intptr_t addrq = ((intptr_t)FRAME_INSTR(f) - (intptr_t)(code + CODE_HEADER)) /
-                     (intptr_t)sizeof(_Py_CODEUNIT);
+    intptr_t addrq =
+        ((intptr_t)FRAME_INSTR(f) - (intptr_t)start) / (intptr_t)sizeof(_Py_CODEUNIT);
     if (f->owner != FRAME_OWNED_BY_GENERATOR && addrq < co->_co_firsttraceable) continue;
     codes[n++] = code;
   }
