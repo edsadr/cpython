@@ -39,6 +39,7 @@ _BOOLS = {
     "NSOLID_DISABLE_SNAPSHOTS": "disableSnapshots",
     "NSOLID_SOURCE_CODE_ENABLED": "sourceCodeEnabled",
     "NSOLID_PAUSE_METRICS": "pauseMetrics",
+    "NSOLID_ASYNCIO_TRACKING": "asyncioTracking",
 }
 _INTS = {
     "NSOLID_INTERVAL": "interval",

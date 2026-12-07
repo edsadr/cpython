@@ -28,6 +28,7 @@
 #include "py/crash.h"
 #include "py/gc.h"
 #include "py/hooks.h"
+#include "py/loop.h"
 #include "py/otel.h"
 #include "py/sampler.h"
 #include "py/worker.h"
@@ -234,6 +235,26 @@ class Bridge : public nsolid::PythonBridge {
 
   void ReadGc(nsolid::GcSample* out) override { nsolid::py::ReadGc(out); }
   void ReadGil(nsolid::GilSample* out) override { nsolid::py::ReadGil(out); }
+
+  void ReadLoops(std::vector<nsolid::LoopThread>* out) override { nsolid::py::ReadLoops(out); }
+  bool MarkLoopReported(int slot, uint64_t serial) override {
+    return nsolid::py::MarkLoopReported(slot, serial);
+  }
+  uint64_t TakeLoopUnblocked(int slot, uint64_t serial) override {
+    return nsolid::py::TakeLoopUnblocked(slot, serial);
+  }
+  void ReadLoopTotals(nsolid::LoopSample* out) override { nsolid::py::ReadLoopTotals(out); }
+
+  void TrackLoops(bool on) override {
+    worker_.Post([on] {
+      PyObject* loops = PyImport_ImportModule("nsolid._loops");
+      PyObject* r = loops ? PyObject_CallMethod(loops, "apply", "O", on ? Py_True : Py_False)
+                          : nullptr;
+      if (r == nullptr) nsolid::Debug("asyncioTracking not applied: %s", TakeError().c_str());
+      Py_XDECREF(r);
+      Py_XDECREF(loops);
+    });
+  }
 
   std::unique_ptr<nsolid::StackSampler> NewSampler(std::string* error) override {
     return nsolid::py::NewSampler(worker_.native_id(), error);
@@ -500,6 +521,8 @@ PyObject* AfterForkChild(PyObject*, PyObject*) { return AfterFork(true); }
 // off in that child: its copy is leaked, never touched again. Only the
 // forking thread runs here, so plain stores do, and write() says why.
 void ChildAfterRawFork() {
+  // Whatever the agent does next: the other threads' loops are gone.
+  nsolid::py::ResetLoopsAfterFork();
   State& s = S();
   if (s.forking) return;  // BeforeFork() ran: AfterFork() restarts it
   new (&s.mu) std::mutex();
@@ -582,17 +605,20 @@ PyObject* GetConfig(PyObject*, PyObject*) {
     Py_DECREF(s);
   }
   return Py_BuildValue(
-      "{s:s,s:s,s:s,s:s,s:s,s:N,s:K,s:K,s:O,s:O,s:O,s:d,s:O,s:O,s:O}", "app", c.app.c_str(),
+      "{s:s,s:s,s:s,s:s,s:s,s:N,s:K,s:K,s:K,s:O,s:O,s:O,s:d,s:O,s:O,s:O,s:O}", "app",
+      c.app.c_str(),
       "appVersion", c.app_version.c_str(), "hostname", c.hostname.c_str(), "env", c.env.c_str(),
       "grpc", c.grpc.c_str(), "tags", tags, "interval",
       static_cast<unsigned long long>(c.interval), "blockedLoopThreshold",
-      static_cast<unsigned long long>(c.blocked_loop_threshold), "pauseMetrics",
+      static_cast<unsigned long long>(c.blocked_loop_threshold), "gilHoldThreshold",
+      static_cast<unsigned long long>(c.gil_hold_threshold), "pauseMetrics",
       c.pause_metrics ? Py_True : Py_False, "tracingEnabled",
       c.tracing_enabled ? Py_True : Py_False, "assetsEnabled",
       c.assets_enabled ? Py_True : Py_False, "traceSampleRate", c.trace_sample_rate,
       "sourceCodeEnabled", c.source_code_enabled ? Py_True : Py_False, "redactSnapshots",
       c.redact_snapshots ? Py_True : Py_False, "grpcInsecure",
-      c.grpc_insecure ? Py_True : Py_False);
+      c.grpc_insecure ? Py_True : Py_False, "asyncioTracking",
+      c.asyncio_tracking ? Py_True : Py_False);
 }
 
 PyObject* Status(PyObject*, PyObject*) {
@@ -861,6 +887,16 @@ PyMethodDef methods[] = {
      "Starts a new agent with a new id; returns it."},
     {"_sample_stacks", SampleStacks, METH_NOARGS,
      "Every thread's stack as the CPU profiler reads it, for tests."},
+    {"_loop_codes", reinterpret_cast<PyCFunction>(nsolid::py::LoopCodes), METH_FASTCALL,
+     "_loop_codes(run, selects, main_ident): what nsolid._loops times."},
+    {"_loop_enable", nsolid::py::LoopEnable, METH_O,
+     "Switches asyncio's timing on or off, with the events."},
+    {"_loop_start", reinterpret_cast<PyCFunction>(nsolid::py::LoopStart), METH_FASTCALL,
+     "sys.monitoring's PY_START callback for asyncio."},
+    {"_loop_return", reinterpret_cast<PyCFunction>(nsolid::py::LoopReturn), METH_FASTCALL,
+     "sys.monitoring's PY_RETURN callback for asyncio."},
+    {"_loop_unwind", reinterpret_cast<PyCFunction>(nsolid::py::LoopUnwind), METH_FASTCALL,
+     "sys.monitoring's PY_UNWIND callback for asyncio."},
     {nullptr, nullptr, 0, nullptr},
 };
 

@@ -36,6 +36,10 @@ license.
   (`cpython.gc.*`, plus `gcCount`, `gcFullCount` and the pause summary
   `gcDurUs`), threads and file descriptors. On NodeSource's build, the GIL
   (`cpython.gil.*`): how often threads take it, wait for it, and for how long.
+  With asyncio, the main thread's loop under N|Solid's names, as thread 0:
+  `loopIdleTime` (nanoseconds waiting for I/O, a running total),
+  `loopIterations`, and over the last interval `loopIdlePercent` and
+  `loopUtilization` (the share not idle, 0 to 1).
 - **Packages**: every installed distribution, with its PyPI name, version,
   requirements and import names, and whether it is loaded.
 - **Start-up times**: when the agent started, and on NodeSource's build when
@@ -80,6 +84,15 @@ license.
   of another thread asking, so a long hold is native code that keeps it: a
   C extension, a `ctypes.PyDLL` call, a long regular expression match. A
   thread holding the GIL with none waiting isn't reported.
+- **Blocked event loops**: an asyncio callback, a task's step included, that
+  runs past `blockedLoopThreshold` (200 ms unless set) is a blocked event
+  with reason `BLOCKED_REASON_EVENT_LOOP`, as N|Solid's for a blocked libuv
+  loop: how long it has run, how many callbacks the loop has run
+  (`callback_cntr`), and the loop thread's Python stack, its top frame the
+  code that blocks, within the threshold and one tick. When it ends, an
+  unblocked event gives the whole run. The main thread's loop is thread 0;
+  a loop on another thread goes by its native id, and `loop_id` tells loops
+  apart. Loops that uvloop runs aren't timed (`asyncioTracking` below).
 - **Source code** of a module the process loaded, when the Console asks.
 - **CPU profiles**, when the Console asks, in V8's `.cpuprofile` format, so
   the Console reads them as Node.js profiles. Each frame is a Python
@@ -124,6 +137,8 @@ follow N|Solid's.
 | `NSOLID_TRACING_ENABLED` | `tracingEnabled` | `false` | Send the application's OpenTelemetry spans. |
 | `NSOLID_TRACE_SAMPLE_RATE` | `traceSampleRate` | `1` | The share of traces sent, from 0 to 1. |
 | `NSOLID_LOG_LEVEL` | `logLevel` | `WARNING` | The lowest level of the log records sent: a `logging` level's name or number, or `off`. |
+| `NSOLID_BLOCKED_LOOP_THRESHOLD` | `blockedLoopThreshold` | `200` | Milliseconds an asyncio callback may run before it is reported as a blocked loop. |
+| `NSOLID_ASYNCIO_TRACKING` | `asyncioTracking` | `true` | Time asyncio's callbacks and its loop's idle time. The Console's own setting: N\|Solid has none. |
 | `NSOLID_GIL_HOLD_THRESHOLD` | `gilHoldThreshold` | `200` | Milliseconds a thread may hold the GIL while another waits for it before the hold is reported. The Console's own setting: N\|Solid has none. |
 | `NSOLID_PAUSE_METRICS` | `pauseMetrics` | `false` | Collect metrics without sending them. |
 | `NSOLID_SOURCE_CODE_ENABLED` | `sourceCodeEnabled` | `true` | Let the Console read loaded modules' source. |
@@ -158,8 +173,27 @@ linked into the extension module `_nsolid` with nothing exported but
   hands, and whether a waiting thread asked the holder to let go (3.12 keeps
   that request on the interpreter, later versions on the holder's thread
   state). The same holder and count with the request pending is a hold.
+  It reads asyncio's loops on the same kind of tick, against
+  `blockedLoopThreshold` (below).
 - **T2**, the Python worker, attaches to the interpreter only to run what
   needs it (the package inventory, source code), then detaches.
+
+asyncio is timed through `sys.monitoring` (PEP 669), once the application
+imports it. The agent takes tool id 3 or 4, whichever is free, and asks for
+`PY_START` and `PY_RETURN` on two kinds of functions only: `Handle._run`,
+which runs every callback a loop runs, and the selectors' `select()`, where
+the loop waits for I/O. An exception leaving a function (`PY_UNWIND`) can
+only be asked for every function; the callback returns at once for those
+not the agent's. The callbacks are C: they read the clock and write a few
+atomic numbers for the loop's thread, in one of 64 slots. A callback inside
+a callback counts as the outer one, and a `select()` a callback makes for
+itself, or that a thread without a loop makes, isn't idle time. T1 reads
+the slots without the GIL. A callback past the threshold is marked as
+reported first, then T1 unwinds the loop's thread; the stack goes out only
+if the same callback still runs after the walk, so it is the code that
+blocks, not what ran next. The callback's end then sends its run time to
+T1. Switching `asyncioTracking` off removes the events; their cost is then
+nothing.
 
 A CPU profile runs on a third thread, for the length of the profile. It
 reads the interpreter's stacks 100 times a second without the GIL, as an

@@ -50,6 +50,7 @@ struct Config {
   bool source_code_enabled = true;
   // The Console's own settings, for this agent alone.
   uint64_t gil_hold_threshold = 200;  // ms one thread holds the GIL while others wait
+  bool asyncio_tracking = true;  // time asyncio's callbacks and its loop's idle time
 
   bool disable_snapshots = false;
 };

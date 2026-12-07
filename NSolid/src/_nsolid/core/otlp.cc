@@ -215,6 +215,25 @@ void BuildMetrics(const MetricsInput& in, m::ResourceMetrics* out) {
     q->set_value(p99);
   }
 
+  // The main thread's asyncio loop, under N|Solid's names for its own loop.
+  if (in.loop != nullptr && in.loop->present) {
+    const LoopSample& l = *in.loop;
+    auto* p = b.Gauge("loopIdleTime", "ns");
+    MainThread(p->mutable_attributes());
+    p->set_as_int(static_cast<int64_t>(l.idle_ns));
+    p = b.Counter("loopIterations", "");
+    MainThread(p->mutable_attributes());
+    p->set_as_int(static_cast<int64_t>(l.iterations));
+    if (l.idle_share >= 0) {
+      p = b.Gauge("loopIdlePercent", "");
+      MainThread(p->mutable_attributes());
+      p->set_as_double(l.idle_share * 100);
+      p = b.Gauge("loopUtilization", "");
+      MainThread(p->mutable_attributes());
+      p->set_as_double(1 - l.idle_share);
+    }
+  }
+
   if (in.gil != nullptr && in.gil->present) {
     const GilSample& g = *in.gil;
     b.Counter("cpython.gil.acquisitions", "{acquisition}",

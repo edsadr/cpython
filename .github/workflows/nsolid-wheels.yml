@@ -185,7 +185,8 @@ jobs:
         env:
           BENCHMARKS: >-
             json_dumps,json_loads,deltablue,richards,nbody,float,regex_v8,
-            logging,pickle_pure_python,go,chaos,unpack_sequence,asyncio_tcp
+            logging,pickle_pure_python,go,chaos,unpack_sequence,asyncio_tcp,
+            async_tree,async_tree_io
         run: |
           python -m pip install pyperformance==1.14.0 grpcio grpcio-tools protobuf
           # The agent from the wheel's files and nsolid-run's sitecustomize, which

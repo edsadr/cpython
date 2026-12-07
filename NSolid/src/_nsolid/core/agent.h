@@ -37,6 +37,16 @@ class Span;
 
 namespace nsolid {
 
+// A thread that ran an asyncio loop, as T1 reads it without the GIL.
+struct LoopThread {
+  int slot = 0;
+  uint64_t native_id = 0;
+  uint64_t handle = 0;  // a StackSampler::Stack() handle
+  bool main = false;
+  uint64_t serial = 0;      // callbacks started on it
+  uint64_t started_ns = 0;  // when the running one started (MonotonicNs); 0: none
+};
+
 // What the interpreter says about itself, read once at start with the GIL.
 struct RuntimeInfo {
   std::string name = "cpython";
@@ -66,6 +76,18 @@ class PythonBridge {
   virtual std::unique_ptr<StackSampler> NewSampler(std::string* error) = 0;
   // Python's thread names by native id. On T2.
   virtual std::map<uint64_t, std::string> ThreadNames() = 0;
+
+  // asyncio's loops, from T1 without the GIL (py/loop.h).
+  virtual void ReadLoops(std::vector<LoopThread>* out) {}
+  // T1 reports callback serial on slot as blocked. True if it still runs,
+  // and its end will come through TakeLoopUnblocked(); false if it ended.
+  virtual bool MarkLoopReported(int slot, uint64_t serial) { return false; }
+  // A reported callback's whole run, in ns, once it ended; else 0.
+  virtual uint64_t TakeLoopUnblocked(int slot, uint64_t serial) { return 0; }
+  // The main thread's loop: idle time and iterations, running totals.
+  virtual void ReadLoopTotals(LoopSample* out) {}
+  // From T1: asyncioTracking changed. Switches the timing on or off on T2.
+  virtual void TrackLoops(bool on) {}
 };
 
 struct ExitInfo {
@@ -162,6 +184,9 @@ class Agent {
   // Long GIL holds: T1 reads the GIL every tick, without it.
   void ScheduleGilWatch();
   void WatchGil();
+  // asyncio callbacks that run past blockedLoopThreshold.
+  void ScheduleLoopWatch();
+  void WatchLoops();
   // A blocked event: an event loop's, or a GIL hold. Its stack is the
   // thread's at handle, read with sampler; none if sampler is null.
   struct Blocked {
@@ -172,7 +197,8 @@ class Agent {
     int32_t callbacks = 0;
     uint64_t gil_holder = 0;  // native id, with BLOCKED_REASON_GIL_HOLD
   };
-  void SendBlocked(const Blocked& b, StackSampler* sampler, uint64_t handle);
+  // frames from sampler, innermost first.
+  void SendBlocked(const Blocked& b, StackSampler* sampler, const std::vector<StackFrame>& frames);
   void SendUnblocked(const Blocked& b);
 
   uint64_t AddTimer(uint64_t delay_ms, std::function<void()> fn);
@@ -238,6 +264,20 @@ class Agent {
     bool reported = false;
   };
   GilHold gil_hold_;
+  // The loop watch. Per slot, the last callback looked at, and the one
+  // reported as blocked whose end is still to come.
+  uint64_t loop_timer_ = 0;
+  bool loops_tracked_ = true;
+  std::unique_ptr<StackSampler> loop_sampler_;
+  std::vector<LoopThread> loop_threads_;
+  std::map<int, uint64_t> loop_seen_;
+  struct LoopReport {
+    uint64_t serial;
+    Blocked event;
+  };
+  std::map<int, LoopReport> loop_reports_;
+  LoopSample prev_loop_{};
+  uint64_t prev_loop_ns_ = 0;
 
   // Posted tasks.
   std::mutex post_mu_;

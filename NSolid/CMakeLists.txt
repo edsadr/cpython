@@ -93,6 +93,7 @@ python_add_library(_nsolid MODULE WITH_SOABI
   src/_nsolid/py/crash.cc
   src/_nsolid/py/gc.cc
   src/_nsolid/py/hooks.cc
+  src/_nsolid/py/loop.cc
   src/_nsolid/py/otel.cc
   src/_nsolid/py/sampler.cc
   src/_nsolid/py/selfread.c

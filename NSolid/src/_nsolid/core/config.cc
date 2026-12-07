@@ -153,6 +153,8 @@ const std::map<std::string, Field>& Fields() {
        {[](Config* c, const PatchValue& v) {
          return SetUnsigned(&Config::gil_hold_threshold, c, v, true);
        }}},
+      {"asyncioTracking",
+       {[](Config* c, const PatchValue& v) { return SetBool(&Config::asyncio_tracking, c, v); }}},
       {"disableSnapshots",
        {[](Config* c, const PatchValue& v) { return SetBool(&Config::disable_snapshots, c, v); }}},
   };
@@ -196,6 +198,7 @@ void ApplyReconfigure(Config* c, const grpcagent::ReconfigureBody& b) {
   if (b.has_sourcecodeenabled()) c->source_code_enabled = b.sourcecodeenabled();
   if (b.has_gilholdthreshold() && b.gilholdthreshold() > 0)
     c->gil_hold_threshold = b.gilholdthreshold();
+  if (b.has_asynciotracking()) c->asyncio_tracking = b.asynciotracking();
 }
 
 void ToReconfigure(const Config& c, grpcagent::ReconfigureBody* b) {
@@ -215,6 +218,7 @@ void ToReconfigure(const Config& c, grpcagent::ReconfigureBody* b) {
   b->set_tracesamplerate(c.trace_sample_rate);
   b->set_sourcecodeenabled(c.source_code_enabled);
   b->set_gilholdthreshold(c.gil_hold_threshold);
+  b->set_asynciotracking(c.asyncio_tracking);
   // ebpfProfiling stays unset: the agent doesn't run eBPF profiling itself.
 }
 

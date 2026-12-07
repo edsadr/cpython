@@ -306,6 +306,8 @@ Agent::Agent(Config config, RuntimeInfo runtime, PythonBridge* bridge, std::stri
     for (auto& t : tasks) t();
   };
   start_unix_ns_ = host_.process_start_ms * 1000000ull;
+  // nsolid._loops reads the setting itself when asyncio comes in.
+  loops_tracked_ = config_.asyncio_tracking;
 }
 
 Agent::~Agent() { Stop(); }
@@ -322,6 +324,7 @@ void Agent::Stop() {
       CancelTimer(metrics_timer_);
       CancelTimer(reconnect_timer_);
       CancelTimer(gil_timer_);
+      CancelTimer(loop_timer_);
       // Its thread ends here; its profile is never sent.
       if (profiler_) profiler_->Stop();
       profiler_.reset();
@@ -441,6 +444,7 @@ void Agent::Loop() {
   OpenCommandStream();
   ScheduleMetrics();
   ScheduleGilWatch();
+  ScheduleLoopWatch();
 
   const uint64_t stop_grace_ns = 2000000000ull;
   uint64_t stop_started = 0;
@@ -631,7 +635,10 @@ void Agent::WatchGil() {
       b.reason = ga::BLOCKED_REASON_GIL_HOLD;
       b.blocked_ms = held_ms;
       b.gil_holder = gil_hold_.native_id;
-      SendBlocked(b, gil_sampler_.get(), gil_hold_.holder);
+      // A stack that changed under the walk is left out; the event still goes.
+      std::vector<StackFrame> frames;
+      if (!gil_sampler_->Stack(gil_hold_.holder, &frames)) frames.clear();
+      SendBlocked(b, gil_sampler_.get(), frames);
     }
     return;
   }
@@ -650,7 +657,75 @@ void Agent::WatchGil() {
   }
 }
 
-void Agent::SendBlocked(const Blocked& b, StackSampler* sampler, uint64_t handle) {
+// The same ticks for asyncio's callbacks, against blockedLoopThreshold.
+void Agent::ScheduleLoopWatch() {
+  uint64_t tick = std::clamp<uint64_t>(config().blocked_loop_threshold / 4, 5, 100);
+  loop_timer_ = AddTimer(tick, [this] {
+    WatchLoops();
+    ScheduleLoopWatch();
+  });
+}
+
+// A callback that runs past blockedLoopThreshold is reported once, with its
+// thread's stack, and again when it ends. One report per loop at a time.
+void Agent::WatchLoops() {
+  Config cfg = config();
+  if (cfg.asyncio_tracking != loops_tracked_) {
+    loops_tracked_ = cfg.asyncio_tracking;
+    bridge_->TrackLoops(loops_tracked_);
+  }
+  for (auto it = loop_reports_.begin(); it != loop_reports_.end();) {
+    uint64_t ns = bridge_->TakeLoopUnblocked(it->first, it->second.serial);
+    if (ns == 0) {
+      ++it;
+      continue;
+    }
+    Blocked b = it->second.event;
+    b.blocked_ms = ns / 1000000;
+    SendUnblocked(b);
+    it = loop_reports_.erase(it);
+  }
+  loop_threads_.clear();
+  bridge_->ReadLoops(&loop_threads_);
+  uint64_t now = MonotonicNs();
+  for (const LoopThread& t : loop_threads_) {
+    if (t.started_ns == 0 || loop_reports_.count(t.slot) != 0) continue;
+    uint64_t& seen = loop_seen_[t.slot];
+    if (seen == t.serial) continue;
+    uint64_t ms = now > t.started_ns ? (now - t.started_ns) / 1000000 : 0;
+    if (ms < cfg.blocked_loop_threshold) continue;
+    seen = t.serial;
+    if (loop_sampler_ == nullptr) {
+      std::string error;
+      loop_sampler_ = bridge_->NewSampler(&error);
+      if (loop_sampler_ == nullptr) Debug("blocked callbacks come without stacks: %s", error.c_str());
+    }
+    // Marked first, so its end can't go unseen; it ended already if not.
+    if (!bridge_->MarkLoopReported(t.slot, t.serial)) continue;
+    std::vector<StackFrame> frames;
+    if (loop_sampler_ != nullptr && !loop_sampler_->Stack(t.handle, &frames)) frames.clear();
+    // The stack is the callback's only if it still ran after the walk.
+    std::vector<LoopThread> after;
+    bridge_->ReadLoops(&after);
+    bool same = false;
+    for (const LoopThread& a : after)
+      same = same || (a.slot == t.slot && a.serial == t.serial && a.started_ns == t.started_ns);
+    if (!same) continue;
+    Blocked b;
+    b.reason = ga::BLOCKED_REASON_EVENT_LOOP;
+    // The main thread's loop is thread 0, as N|Solid's main thread is;
+    // another thread's goes by its native id.
+    b.thread_id = t.main ? 0 : static_cast<int32_t>(t.native_id);
+    b.blocked_ms = ms;
+    b.loop_id = t.slot;
+    b.callbacks = static_cast<int32_t>(std::min<uint64_t>(t.serial, INT32_MAX));
+    SendBlocked(b, loop_sampler_.get(), frames);
+    loop_reports_[t.slot] = LoopReport{t.serial, b};
+  }
+}
+
+void Agent::SendBlocked(const Blocked& b, StackSampler* sampler,
+                        const std::vector<StackFrame>& frames) {
   if (impl_->nsolid == nullptr || exited_) return;
   ga::BlockedLoopEvent ev;
   Common(ev.mutable_common(), "", "loop_blocked");
@@ -661,16 +736,12 @@ void Agent::SendBlocked(const Blocked& b, StackSampler* sampler, uint64_t handle
   body->set_callback_cntr(b.callbacks);
   body->set_reason(static_cast<ga::BlockedReason>(b.reason));
   if (b.gil_holder != 0) body->set_gil_holder_thread_id(static_cast<int64_t>(b.gil_holder));
-  std::vector<StackFrame> frames;
-  // A stack that changed under the walk is left out; the event still goes.
-  if (sampler != nullptr && handle != 0 && sampler->Stack(handle, &frames)) {
-    for (const StackFrame& f : frames) {
-      const ProfileFunction& fn = sampler->Function(f.function);
-      ga::Stack* st = body->add_stack();
-      st->set_script_name(fn.file);
-      st->set_function_name(fn.name);
-      st->set_line_number(f.line);
-    }
+  for (const StackFrame& f : frames) {
+    const ProfileFunction& fn = sampler->Function(f.function);
+    ga::Stack* st = body->add_stack();
+    st->set_script_name(fn.file);
+    st->set_function_name(fn.name);
+    st->set_line_number(f.line);
   }
   auto* call = new UnaryCall<ga::EventResponse>(this);
   Track(call);
@@ -727,6 +798,18 @@ void Agent::CollectMetrics() {
   bridge_->ReadGc(&gc);
   GilSample gil;
   bridge_->ReadGil(&gil);
+  // The loop's idle share over the interval since the last sample.
+  LoopSample loop;
+  bridge_->ReadLoopTotals(&loop);
+  uint64_t loop_ns = MonotonicNs();
+  if (loop.present && prev_loop_.present && loop_ns > prev_loop_ns_ &&
+      loop.idle_ns >= prev_loop_.idle_ns) {
+    loop.idle_share = std::clamp(static_cast<double>(loop.idle_ns - prev_loop_.idle_ns) /
+                                     static_cast<double>(loop_ns - prev_loop_ns_),
+                                 0.0, 1.0);
+  }
+  prev_loop_ = loop;
+  prev_loop_ns_ = loop_ns;
   MetricsInput in;
   in.resource = &res;
   in.host = &host_;
@@ -735,6 +818,7 @@ void Agent::CollectMetrics() {
   in.start_unix_ns = start_unix_ns_;
   in.gc = &gc;
   in.gil = &gil;
+  in.loop = &loop;
   in.scope_version = NSOLID_AGENT_VERSION;
   impl_->last_metrics.Clear();
   BuildMetrics(in, &impl_->last_metrics);

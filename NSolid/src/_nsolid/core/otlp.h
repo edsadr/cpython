@@ -53,6 +53,15 @@ struct GilSample {
   uint64_t wait_ns = 0, hold_ns = 0;
 };
 
+// The main thread's asyncio loop: running totals, and the share of the last
+// interval it spent waiting in select(); absent without one.
+struct LoopSample {
+  bool present = false;
+  uint64_t idle_ns = 0;
+  uint64_t iterations = 0;
+  double idle_share = -1;  // 0 to 1; below 0 before there is an interval
+};
+
 struct MetricsInput {
   const ResourceInfo* resource = nullptr;
   const HostInfo* host = nullptr;
@@ -61,6 +70,7 @@ struct MetricsInput {
   uint64_t start_unix_ns = 0;           // when the running totals began
   const GcSample* gc = nullptr;
   const GilSample* gil = nullptr;
+  const LoopSample* loop = nullptr;
   std::string scope_version;
 };
 
