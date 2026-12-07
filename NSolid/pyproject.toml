@@ -62,9 +62,10 @@ fix = false
 select = ["E", "F", "W", "B", "UP", "I"]
 
 # Wheels: cibuildwheel, from .github/workflows/nsolid-wheels.yml at the fork's
-# root. Free-threaded builds (cp314t, cp315t) come later.
+# root. The free-threaded builds of 3.14 and 3.15 too (cp314t, cp315t); not
+# 3.13's, which was experimental.
 [tool.cibuildwheel]
-build = ["cp312-*", "cp313-*", "cp314-*", "cp315-*"]
+build = ["cp312-*", "cp313-*", "cp314-*", "cp315-*", "cp314t-*", "cp315t-*"]
 build-verbosity = 1
 # gRPC and protobuf once per platform, then each wheel against them.
 before-all = "bash {package}/tools/build-deps.sh /tmp/nsolid-deps"

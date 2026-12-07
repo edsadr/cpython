@@ -14,10 +14,11 @@ Installing the package is enough: the agent starts by itself when
 `NSOLID_GRPC` or `NSOLID_SAAS` is set, and does nothing otherwise. No code
 changes, and no import.
 
-Wheels are built for CPython 3.12 to 3.15 on Linux (manylinux_2_28 and
-musllinux_1_2, x86_64 and aarch64) and, for development, macOS on Apple
-silicon, where the Linux-only parts (crash records, thread states) are off.
-Free-threaded builds aren't supported yet.
+Wheels are built for CPython 3.12 to 3.15, and for the free-threaded
+builds of 3.14 and 3.15 (`python3.14t`, `python3.15t`), on Linux
+(manylinux_2_28 and musllinux_1_2, x86_64 and aarch64) and, for
+development, macOS on Apple silicon, where the Linux-only parts (crash
+records, thread states) are off.
 
 This directory is the agent's source. It lives in NodeSource's CPython fork,
 whose own changes are listed in `NSOLID.md` at the fork's root. The fork
@@ -388,6 +389,27 @@ A child forked without the hooks would inherit a copy of an agent whose
 threads aren't there, so the agent is off in it, and says so on stderr when
 Python first calls it or at exit. The parent's agent goes on.
 
+### Free-threaded builds
+
+The free-threaded builds of 3.14 and 3.15 run Python threads at once, with
+no GIL. The agent does there what it does with one:
+
+- `_nsolid` declares that it runs without the GIL (`Py_mod_gil`), so
+  importing it leaves the GIL off.
+- Its own locks guard its state, not the GIL: threads that call
+  `nsolid.start()` at once start one agent.
+- CPU profiles, continuous profiles and crash records read each thread's
+  own copy of the bytecode; heap sampling, heap profiles and heap censuses
+  work as with a GIL.
+- With the GIL off there are no GIL holds. An extension that doesn't
+  declare it can run without the GIL turns it on when it is imported, for
+  good, and Python warns (`RuntimeWarning`). `cpython.gil.enabled` then
+  goes from 0 to 1, and holds are reported from then on. `PYTHON_GIL=1`
+  turns it on from the start.
+
+3.13's free-threaded build was experimental: no wheels are built for it,
+and an agent built for it from source takes no CPU profiles.
+
 ## Building from source
 
 The agent links gRPC, protobuf and abseil in statically, at N|Solid's
@@ -418,7 +440,10 @@ CMake 3.28 or later builds it. The fork's
 `.github/workflows/nsolid-wheels.yml` builds the wheels with cibuildwheel
 (`[tool.cibuildwheel]` in `pyproject.toml`), checks each in its own
 interpreter (`tests/wheel_check.py`), runs the conformance suite against
-them on Python 3.12 to 3.15 with gunicorn and uWSGI, and compares
+them on Python 3.12 to 3.15, 3.14t and 3.15t with gunicorn and uWSGI
+(grpcio has no free-threaded wheels, so there pytest and the mock Console
+run on 3.12, and the processes under test on the free-threaded Python),
+and compares
 pyperformance with the agent off and on. It also publishes
 `ghcr.io/<owner>/nsolid-python:<branch>`, CPython 3.12 with the agent
 (`docker/Dockerfile`), for the N|Solid Console's end-to-end suite. A tag
@@ -438,7 +463,9 @@ that records what the agent sends and sends it commands.
 `tests/conformance` starts Python processes with the agent against it, one
 behavior per test, each naming the N|Solid agent test it mirrors.
 `test_stacks.py` has no counterpart: it checks the stacks the CPU profiler
-reads against the interpreter's own `sys._current_frames()`.
+reads against the interpreter's own `sys._current_frames()`, and their
+lines under eight threads of load. `test_free_threaded.py` has none either:
+what a free-threaded build changes.
 
 The processes run pytest's own Python, with the installed wheel. To test a
 build tree instead, set `NSOLID_TEST_PYTHONPATH` to the build directory and

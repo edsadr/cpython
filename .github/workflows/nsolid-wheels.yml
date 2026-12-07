@@ -1,12 +1,13 @@
 name: N|Solid agent wheels
 
-# Wheels of N|Solid's agent for Python (NSolid/), for CPython 3.12 to 3.15:
-# manylinux_2_28 and musllinux_1_2 on x86_64 and aarch64, and macOS arm64
-# for development. Each platform builds gRPC and protobuf once
-# (NSolid/tools/build-deps.sh), then a wheel per Python version, and checks
-# each in its own interpreter (NSolid/tests/wheel_check.py). Then the
-# conformance suite runs against the wheels on setup-python 3.12 to 3.15,
-# with gunicorn and uWSGI; pyperformance measures the agent's cost; the
+# Wheels of N|Solid's agent for Python (NSolid/), for CPython 3.12 to 3.15
+# and the free-threaded 3.14t and 3.15t: manylinux_2_28 and musllinux_1_2 on
+# x86_64 and aarch64, and macOS arm64 for development. Each platform builds
+# gRPC and protobuf once (NSolid/tools/build-deps.sh), then a wheel per
+# Python version, and checks each in its own interpreter
+# (NSolid/tests/wheel_check.py). Then the conformance suite runs against the
+# wheels on setup-python 3.12 to 3.15, 3.14t and 3.15t, with gunicorn and
+# uWSGI; pyperformance measures the agent's cost; the
 # image for the N|Solid Console's end-to-end suite is published; and a tag
 # publishes the wheels to the staging index.
 
@@ -44,7 +45,7 @@ jobs:
   wheels:
     name: Wheels (${{ matrix.name }})
     runs-on: ${{ matrix.runs-on }}
-    # gRPC from source once, then four wheels, each checked.
+    # gRPC from source once, then six wheels, each checked.
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -130,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.12', '3.13', '3.14', '3.15']
+        python: ['3.12', '3.13', '3.14', '3.15', '3.14t', '3.15t']
         arch: [x86_64, aarch64]
         include:
           - arch: x86_64
@@ -144,23 +145,50 @@ jobs:
           fetch-depth: 1
           sparse-checkout: NSolid
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: target
         with:
           python-version: ${{ matrix.python }}
           allow-prereleases: true
+      # grpcio has no free-threaded wheels: there pytest and the mock Console
+      # run on 3.12, and the processes under test on the free-threaded Python
+      # (NSOLID_TEST_PYTHON).
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: ${{ endsWith(matrix.python, 't') }}
+        id: harness
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: wheels-*
           path: wheelhouse
           merge-multiple: true
       - name: Install the wheel, the servers and the test requirements
+        env:
+          TARGET: ${{ steps.target.outputs.python-path }}
+          HARNESS: ${{ steps.harness.outputs.python-path }}
+          PYTHON_VERSION: ${{ matrix.python }}
         run: |
-          python -m venv venv
+          "$TARGET" -m venv venv
           venv/bin/pip install --no-index --find-links wheelhouse nsolid
-          venv/bin/pip install pytest grpcio grpcio-tools protobuf opentelemetry-sdk gunicorn
+          venv/bin/pip install opentelemetry-sdk gunicorn
           # uWSGI builds from source; a Python it doesn't build for yet skips its tests.
-          venv/bin/pip install uwsgi || echo "::warning::uWSGI didn't install on ${{ matrix.python }}"
+          venv/bin/pip install uwsgi || echo "::warning::uWSGI didn't install on $PYTHON_VERSION"
+          if [ -n "$HARNESS" ]; then
+            "$HARNESS" -m venv harness
+            harness/bin/pip install pytest grpcio grpcio-tools protobuf opentelemetry-sdk
+          else
+            venv/bin/pip install pytest grpcio grpcio-tools protobuf
+          fi
       - name: Conformance suite against the installed wheel
-        run: venv/bin/python NSolid/tests/wheel_check.py
+        run: |
+          if [ -d harness ]; then
+            NSOLID_WHEEL_CHECK_SUITE=0 venv/bin/python NSolid/tests/wheel_check.py
+            cd NSolid
+            NSOLID_TEST_PYTHON="$PWD/../venv/bin/python" ../harness/bin/python -m pytest -q \
+              -p no:cacheprovider tests
+          else
+            venv/bin/python NSolid/tests/wheel_check.py
+          fi
 
   pyperformance:
     name: The agent's cost (pyperformance)
