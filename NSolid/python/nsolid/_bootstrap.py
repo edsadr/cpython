@@ -8,10 +8,13 @@ to resolve nsolid.start's entry point, agent or not.
 
 from __future__ import annotations
 
+import _thread
 import os
 import sys
 
 _STARTED: str | None = None
+# Two threads may start the agent at once: one does, the other gets its id.
+_LOCK = _thread.allocate_lock()
 
 
 def maybe_start() -> None:
@@ -33,6 +36,11 @@ def start_from_interpreter() -> None:
 
 
 def start(overrides: dict | None) -> str:
+    with _LOCK:
+        return _start(overrides)
+
+
+def _start(overrides: dict | None) -> str:
     global _STARTED
     if _STARTED is not None:
         return _STARTED

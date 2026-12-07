@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <iterator>
 #include <memory>
@@ -89,10 +90,12 @@ bool ToPatchValue(PyObject* v, PatchValue* out) {
     *out = Utf8(v);
   } else if (PyList_Check(v) || PyTuple_Check(v)) {
     std::vector<std::string> items;
-    PyObject* seq = PySequence_Fast(v, "");
+    // A copy: without a GIL, another thread could change the caller's list
+    // under the walk.
+    PyObject* seq = PySequence_Tuple(v);
     if (seq == nullptr) return false;
-    for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); i++) {
-      PyObject* item = PySequence_Fast_GET_ITEM(seq, i);
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(seq); i++) {
+      PyObject* item = PyTuple_GET_ITEM(seq, i);
       if (!PyUnicode_Check(item)) {
         Py_DECREF(seq);
         PyErr_SetString(PyExc_TypeError, "lists in the configuration hold strings");
@@ -381,7 +384,9 @@ struct State {
   bool have_exit_error = false;
   // Across a fork: the agent stopped before it, to start again after.
   bool forking = false;
-  bool orphaned = false;  // forked without the hooks: see ChildAfterRawFork()
+  // Forked without the hooks: see ChildAfterRawFork().
+  std::atomic<bool> orphaned{false};
+  bool launching = false;  // Start() is between its check and Launch()
   Config fork_config;
   nsolid::RuntimeInfo fork_runtime;
   std::string fork_id;
@@ -484,7 +489,20 @@ PyObject* Start(PyObject*, PyObject* args) {
   {
     std::lock_guard<std::mutex> lock(S().mu);
     if (S().agent) return PyUnicode_FromString(S().agent->id().c_str());
+    // nsolid.start() lets one thread in at a time. Without a GIL, a second
+    // caller of this one would otherwise launch a second agent.
+    if (S().launching) {
+      PyErr_SetString(PyExc_RuntimeError, "the agent is starting on another thread");
+      return nullptr;
+    }
+    S().launching = true;
   }
+  struct Launched {
+    ~Launched() {
+      std::lock_guard<std::mutex> lock(S().mu);
+      S().launching = false;
+    }
+  } launched;
   nsolid::Patch patch;
   if (!ToPatch(config_dict, &patch)) return nullptr;
   Config config;
@@ -603,19 +621,19 @@ void ChildAfterRawFork() {
   State& s = S();
   if (s.forking) return;  // BeforeFork() ran: AfterFork() restarts it
   new (&s.mu) std::mutex();
+  s.launching = false;
   if (!s.agent) return;
   (void)s.agent.release();
   s.bridge.ForgetAfterFork();
   nsolid::py::ForgetCrashWatcherAfterFork();
-  s.orphaned = true;
+  s.orphaned.store(true);
 }
 
 // Says once, when Python first calls in or the process exits, that the
 // agent is off after such a fork. Not from the fork itself: a child that
 // goes on to exec() another program shouldn't print it.
 void WarnIfOrphaned() {
-  if (!S().orphaned) return;
-  S().orphaned = false;
+  if (!S().orphaned.exchange(false)) return;
   nsolid::Warn("the agent is off in this process (pid %d): it was forked without Python's "
                "fork hooks (under uWSGI, run with --py-call-uwsgi-fork-hooks)",
                static_cast<int>(getpid()));
@@ -991,6 +1009,10 @@ PyMethodDef methods[] = {
 PyModuleDef_Slot slots[] = {
     // The agent is per process: only the main interpreter may load it.
     {Py_mod_multiple_interpreters, Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED},
+#ifdef Py_GIL_DISABLED
+    // Loading it leaves a free-threaded build's GIL off.
+    {Py_mod_gil, Py_MOD_GIL_NOT_USED},
+#endif
     {0, nullptr},
 };
 
