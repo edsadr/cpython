@@ -63,9 +63,6 @@ jobs:
           - name: musllinux aarch64
             runs-on: ubuntu-24.04-arm
             skip: '*-manylinux_*'
-          - name: macOS arm64
-            runs-on: macos-15
-            skip: ''
     steps:
       # The agent alone, not CPython: a shallow, sparse checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,7 +82,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning]
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
-          path: ${{ runner.os == 'macOS' && '/tmp/nsolid-deps' || 'nsolid-deps' }}
+          path: nsolid-deps
           key: nsolid-deps-${{ matrix.name }}-${{ hashFiles('NSolid/cmake/deps-source.cmake', 'NSolid/deps/CMakeLists.txt', 'NSolid/tools/build-deps.sh') }}
       - name: Build and check the wheels
         env:
@@ -98,6 +95,38 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: wheels-${{ strategy.job-index }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  # macOS arm64, for development, in a job of its own: GitHub's macOS arm64
+  # runners are sometimes short, and a job no runner takes ends cancelled.
+  # Only the publish waits for it; the Linux tests don't.
+  wheels-macos:
+    name: Wheels (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: NSolid
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      # As on Linux, but build-deps.sh writes /tmp/nsolid-deps directly.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning]
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          path: /tmp/nsolid-deps
+          key: nsolid-deps-macOS arm64-${{ hashFiles('NSolid/cmake/deps-source.cmake', 'NSolid/deps/CMakeLists.txt', 'NSolid/tools/build-deps.sh') }}
+      - name: Build and check the wheels
+        run: |
+          python -m pip install "cibuildwheel==$CIBUILDWHEEL_VERSION"
+          python -m cibuildwheel NSolid --output-dir wheelhouse
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: wheels-macos
           path: wheelhouse/*.whl
           if-no-files-found: error
 
@@ -282,7 +311,7 @@ jobs:
 
   publish-staging:
     name: Publish to the staging index
-    needs: [wheels, sdist, integration]
+    needs: [wheels, wheels-macos, sdist, integration]
     if: startsWith(github.ref, 'refs/tags/nsolid-agent-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15

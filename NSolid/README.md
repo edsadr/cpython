@@ -446,7 +446,9 @@ run on 3.12, and the processes under test on the free-threaded Python),
 and compares
 pyperformance with the agent off and on. It also publishes
 `ghcr.io/<owner>/nsolid-python:<branch>`, CPython 3.12 with the agent
-(`docker/Dockerfile`), for the N|Solid Console's end-to-end suite. A tag
+(`docker/Dockerfile`), for the N|Solid Console's end-to-end suite. The
+macOS wheel builds in a job of its own, which only the publish waits for:
+GitHub's macOS arm64 runners are sometimes short. A tag
 `nsolid-agent-v<version>` publishes the wheels to TestPyPI, a staging index,
 until the fork moves to NodeSource's organization. It uses trusted
 publishing: TestPyPI's `nsolid` project trusts the workflow in the
