@@ -109,6 +109,20 @@ license.
   a thread that isn't Python's gets a 410. One profile runs at a time
   (another gets a 409); one without a duration runs 10 seconds, and none
   more than an hour. Free-threaded builds don't take profiles yet (404).
+- **Continuous CPU profiles**, with `contCpuProfile`, as OTLP Profiles, the
+  shape N|Solid's eBPF profiler sends, so the Console stores and shows them
+  as it does eBPF profiles. The agent reads the stack of every Python thread
+  on a CPU 19 times a second and sends what it gathered every
+  `contCpuProfileInterval` (30 seconds unless set), and at exit. Each thread
+  is a resource of its own, with `thread.id` (0 for the main thread, as
+  N|Solid names it; else its native id); each second of it is a profile
+  whose `period` is one sample's CPU time in nanoseconds; each sample is one
+  stack, leaf first, with its time. Frames are as in a CPU profile:
+  qualified name, file, first line and the line that ran, with
+  `(garbage collector)` and `(program)` on top for time outside Python.
+  While it runs, a CPU profile the Console asks for gets a 409, as N|Solid
+  answers. Off Linux, every thread counts as on a CPU, so the profile is of
+  wall time.
 
 Heap profiles, heap sampling and snapshots answer "not available for Python
 yet" until a later release.
@@ -140,6 +154,8 @@ follow N|Solid's.
 | `NSOLID_BLOCKED_LOOP_THRESHOLD` | `blockedLoopThreshold` | `200` | Milliseconds an asyncio callback may run before it is reported as a blocked loop. |
 | `NSOLID_ASYNCIO_TRACKING` | `asyncioTracking` | `true` | Time asyncio's callbacks and its loop's idle time. The Console's own setting: N\|Solid has none. |
 | `NSOLID_GIL_HOLD_THRESHOLD` | `gilHoldThreshold` | `200` | Milliseconds a thread may hold the GIL while another waits for it before the hold is reported. The Console's own setting: N\|Solid has none. |
+| `NSOLID_CONT_CPU_PROFILE` | `contCpuProfile` | `false` | Profile the CPU continuously and send the profiles as OTLP. |
+| `NSOLID_CONT_CPU_PROFILE_INTERVAL` | `contCpuProfileInterval` | `30000` | Milliseconds between continuous profile exports, at least 1000. |
 | `NSOLID_PAUSE_METRICS` | `pauseMetrics` | `false` | Collect metrics without sending them. |
 | `NSOLID_SOURCE_CODE_ENABLED` | `sourceCodeEnabled` | `true` | Let the Console read loaded modules' source. |
 | `NSOLID_DEBUG` | | | The agent's own debug lines, on stderr. |
@@ -220,6 +236,14 @@ out-of-process profiler would, but from inside the process:
 
 At the end, T2 asks Python for the names of the threads in the profile, for
 a second at most, and T1 streams it to the Console in 64 KiB chunks.
+
+Continuous profiles (`core/continuous.cc`) read stacks the same way, on a
+thread of their own, 19 times a second: off the beat of any timer on a
+round number of milliseconds. Samples wait in memory until the export,
+200,000 at most (past that, new ones are dropped). The profiler keeps its
+own copy of each function's name, file and line, and takes a fresh reader
+at every export: a reader names functions by the addresses of their code
+objects' strings, and a long run frees those and reuses them.
 
 The agent never imports `logging` or OpenTelemetry itself: a finder first on
 `sys.meta_path` waits for the application to import them, then wraps

@@ -142,6 +142,10 @@ const std::map<std::string, Field>& Fields() {
        }}},
       {"contCpuProfile",
        {[](Config* c, const PatchValue& v) { return SetBool(&Config::cont_cpu_profile, c, v); }}},
+      {"contCpuProfileInterval",
+       {[](Config* c, const PatchValue& v) {
+         return SetUnsigned(&Config::cont_cpu_profile_interval, c, v, true);
+       }}},
       {"assetsEnabled",
        {[](Config* c, const PatchValue& v) { return SetBool(&Config::assets_enabled, c, v); }}},
       {"traceSampleRate", {SetRate}},

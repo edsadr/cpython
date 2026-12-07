@@ -28,14 +28,6 @@ def test_reconfigure_reports_the_whole_config(console, agent):
     assert list(console.reply(s, "info", "ExportInfo").message.body.tags) == ["x", "y"]
 
 
-def test_continuous_profiling_is_reported_off(console, agent):
-    a = agent()
-    s = a.session()
-    body = console.reply(s, "reconfigure", "ExportReconfigure",
-                         reconfigure={"contCpuProfile": True}).message.body
-    assert body.contCpuProfile is False
-
-
 def test_update_config_from_code(console, agent):
     a = agent(code="""
         import sys, nsolid

@@ -24,12 +24,14 @@ set(NSOLID_MESSAGE_PROTOS
   opentelemetry/proto/resource/v1/resource.proto
   opentelemetry/proto/metrics/v1/metrics.proto
   opentelemetry/proto/trace/v1/trace.proto
-  opentelemetry/proto/logs/v1/logs.proto)
+  opentelemetry/proto/logs/v1/logs.proto
+  opentelemetry/proto/profiles/v1development/profiles.proto)
 set(NSOLID_SERVICE_PROTOS
   nsolid_service.proto
   opentelemetry/proto/collector/metrics/v1/metrics_service.proto
   opentelemetry/proto/collector/trace/v1/trace_service.proto
-  opentelemetry/proto/collector/logs/v1/logs_service.proto)
+  opentelemetry/proto/collector/logs/v1/logs_service.proto
+  opentelemetry/proto/collector/profiles/v1development/profiles_service.proto)
 
 set(NSOLID_PROTO_INCLUDES -I ${NSOLID_PROTO_DIR})
 if(NSOLID_PROTO_INCLUDE)
@@ -69,6 +71,7 @@ add_library(nsolid_core STATIC
   src/_nsolid/core/agent.cc
   src/_nsolid/core/channel.cc
   src/_nsolid/core/config.cc
+  src/_nsolid/core/continuous.cc
   src/_nsolid/core/crash.cc
   src/_nsolid/core/log.cc
   src/_nsolid/core/otlp.cc

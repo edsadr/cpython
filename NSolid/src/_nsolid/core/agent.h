@@ -21,6 +21,7 @@
 
 #include "core/channel.h"
 #include "core/config.h"
+#include "core/continuous.h"
 #include "core/otlp.h"
 #include "core/process.h"
 #include "core/profile.h"
@@ -108,6 +109,7 @@ struct AgentStatus {
   uint64_t logs_dropped = 0;  // with the queue full
   uint64_t spans_sent = 0;
   uint64_t spans_dropped = 0;
+  uint64_t profiles_sent = 0;  // continuous profile exports the Console took
 };
 
 class Agent {
@@ -178,6 +180,10 @@ class Agent {
   void StartProfile(const std::string& request_id, const void* args);  // a grpcagent::ProfileArgs
   void OnProfileDone();
   void SendProfile(const std::map<uint64_t, std::string>& thread_names);
+  // Continuous CPU profiling: on or off as contCpuProfile says, restarted
+  // when contCpuProfileInterval changes.
+  void UpdateContinuous();
+  void SendContinuous(std::shared_ptr<ProfilesRequest> request, size_t samples);
   void SendAssetError(const std::string& request_id, const std::string& command,
                       uint64_t thread_id, int code, const std::string& message);
 
@@ -252,6 +258,10 @@ class Agent {
   uint64_t profile_token_ = 0;
   // Python's names for the threads, as they were when the profile started.
   std::map<uint64_t, std::string> profile_names_;
+  // The continuous profiler, while contCpuProfile is on.
+  std::unique_ptr<ContinuousProfiler> continuous_;
+  uint64_t continuous_interval_ = 0;
+  bool continuous_warned_ = false;
   // The GIL watch: its own sampler, and the hold it is timing.
   uint64_t gil_timer_ = 0;
   std::unique_ptr<StackSampler> gil_sampler_;
@@ -287,7 +297,8 @@ class Agent {
 
   std::atomic<bool> connected_{false};
   std::atomic<uint64_t> sessions_{0}, commands_{0}, exports_ok_{0}, exports_failed_{0},
-      metrics_exports_{0}, logs_sent_{0}, logs_dropped_{0}, spans_sent_{0}, spans_dropped_{0};
+      metrics_exports_{0}, logs_sent_{0}, logs_dropped_{0}, spans_sent_{0}, spans_dropped_{0},
+      profiles_sent_{0};
   std::once_flag stop_once_;
 };
 

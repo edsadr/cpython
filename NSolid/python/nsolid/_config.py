@@ -40,11 +40,13 @@ _BOOLS = {
     "NSOLID_SOURCE_CODE_ENABLED": "sourceCodeEnabled",
     "NSOLID_PAUSE_METRICS": "pauseMetrics",
     "NSOLID_ASYNCIO_TRACKING": "asyncioTracking",
+    "NSOLID_CONT_CPU_PROFILE": "contCpuProfile",
 }
 _INTS = {
     "NSOLID_INTERVAL": "interval",
     "NSOLID_BLOCKED_LOOP_THRESHOLD": "blockedLoopThreshold",
     "NSOLID_GIL_HOLD_THRESHOLD": "gilHoldThreshold",
+    "NSOLID_CONT_CPU_PROFILE_INTERVAL": "contCpuProfileInterval",
 }
 
 

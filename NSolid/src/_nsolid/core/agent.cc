@@ -16,6 +16,7 @@
 #include "nsolid_service.grpc.pb.h"
 #include "opentelemetry/proto/collector/logs/v1/logs_service.grpc.pb.h"
 #include "opentelemetry/proto/collector/metrics/v1/metrics_service.grpc.pb.h"
+#include "opentelemetry/proto/collector/profiles/v1development/profiles_service.grpc.pb.h"
 #include "opentelemetry/proto/collector/trace/v1/trace_service.grpc.pb.h"
 
 namespace nsolid {
@@ -24,6 +25,7 @@ namespace ga = grpcagent;
 namespace otlp_metrics = opentelemetry::proto::collector::metrics::v1;
 namespace otlp_logs = opentelemetry::proto::collector::logs::v1;
 namespace otlp_trace = opentelemetry::proto::collector::trace::v1;
+namespace otlp_profiles = opentelemetry::proto::collector::profiles::v1development;
 using opentelemetry::proto::logs::v1::LogRecord;
 using opentelemetry::proto::trace::v1::Span;
 
@@ -93,6 +95,7 @@ struct Agent::Impl {
   std::unique_ptr<otlp_metrics::MetricsService::Stub> metrics;
   std::unique_ptr<otlp_logs::LogsService::Stub> logs;
   std::unique_ptr<otlp_trace::TraceService::Stub> traces;
+  std::unique_ptr<otlp_profiles::ProfilesService::Stub> profiles;
   Endpoint endpoint;
   grpc::Alarm wake;
   FnOp wake_op;
@@ -328,6 +331,9 @@ void Agent::Stop() {
       // Its thread ends here; its profile is never sent.
       if (profiler_) profiler_->Stop();
       profiler_.reset();
+      // So do the continuous profiler's, and the samples it holds.
+      if (continuous_) continuous_->Stop();
+      continuous_.reset();
       if (stream_ != nullptr) stream_->Cancel();
       for (Call* c : calls_) c->ctx.TryCancel();
       std::lock_guard<std::mutex> lock(post_mu_);
@@ -378,6 +384,7 @@ AgentStatus Agent::status() const {
   s.logs_dropped = logs_dropped_;
   s.spans_sent = spans_sent_;
   s.spans_dropped = spans_dropped_;
+  s.profiles_sent = profiles_sent_;
   return s;
 }
 
@@ -432,6 +439,7 @@ bool Agent::Connect(std::string* error) {
   impl_->metrics = otlp_metrics::MetricsService::NewStub(impl_->channel);
   impl_->logs = otlp_logs::LogsService::NewStub(impl_->channel);
   impl_->traces = otlp_trace::TraceService::NewStub(impl_->channel);
+  impl_->profiles = otlp_profiles::ProfilesService::NewStub(impl_->channel);
   cur_endpoint_ = endpoint.target + (endpoint.tls ? "/tls" : "/plain") + endpoint.saas;
   return true;
 }
@@ -445,6 +453,7 @@ void Agent::Loop() {
   ScheduleMetrics();
   ScheduleGilWatch();
   ScheduleLoopWatch();
+  UpdateContinuous();
 
   const uint64_t stop_grace_ns = 2000000000ull;
   uint64_t stop_started = 0;
@@ -595,6 +604,7 @@ void Agent::OnConfigChanged() {
     CancelTimer(metrics_timer_);
     ScheduleMetrics();
   }
+  UpdateContinuous();
 }
 
 // A tick is a quarter of the threshold, between 5 and 100 ms: a hold is
@@ -1045,8 +1055,8 @@ void Agent::OnCommand(const void* raw) {
     ga::ReconfigureEvent ev;
     Common(ev.mutable_common(), rid, cmd);
     ToReconfigure(config(), ev.mutable_body());
-    // Continuous profiles come in a later release: report what runs.
-    ev.mutable_body()->set_contcpuprofile(false);
+    // What runs: on where it can't (no sampler here), it reads as off.
+    ev.mutable_body()->set_contcpuprofile(continuous_ != nullptr);
     unary([&](grpc::ClientContext* ctx, const ga::ReconfigureEvent& m) {
       return stub->PrepareAsyncExportReconfigure(ctx, m, cq);
     }, ev);
@@ -1124,6 +1134,11 @@ void Agent::StartProfile(const std::string& rid, const void* args_ptr) {
   const auto& args = *static_cast<const ga::ProfileArgs*>(args_ptr);
   const uint64_t thread_id = args.thread_id();
   if (profiler_) return SendAssetError(rid, "profile", thread_id, 409, "a CPU profile is running");
+  // As N|Solid refuses one while its continuous profiler runs.
+  if (continuous_) {
+    return SendAssetError(rid, "profile", thread_id, 409,
+                          "continuous CPU profiling is on (contCpuProfile)");
+  }
   std::string error;
   auto sampler = bridge_->NewSampler(&error);
   if (!sampler) {
@@ -1217,6 +1232,53 @@ void Agent::SendProfile(const std::map<uint64_t, std::string>& thread_names) {
   call->rpc->StartCall(call);
 }
 
+void Agent::UpdateContinuous() {
+  if (stopping_) return;
+  Config cfg = config();
+  const uint64_t interval = std::max<uint64_t>(cfg.cont_cpu_profile_interval, 1000);
+  if (continuous_ && (!cfg.cont_cpu_profile || interval != continuous_interval_)) {
+    // What it gathered since its last export still goes.
+    std::unique_ptr<ContinuousProfiler> stopped = std::move(continuous_);
+    auto rest = stopped->Stop();
+    if (rest) SendContinuous(std::move(rest), 0);
+    Debug("continuous CPU profiling stopped");
+  }
+  if (!cfg.cont_cpu_profile || continuous_) return;
+  ContinuousOptions options;
+  options.export_ms = interval;
+  auto profiler = std::make_unique<ContinuousProfiler>(
+      [this](std::string* error) { return bridge_->NewSampler(error); },
+      [this] { return Resource(); }, options,
+      [this](std::shared_ptr<ProfilesRequest> request, size_t samples) {
+        // On the profiler's thread; T1 sends it.
+        Post([this, request, samples]() mutable { SendContinuous(std::move(request), samples); });
+      });
+  std::string error;
+  if (!profiler->Start(&error)) {
+    if (!continuous_warned_) Warn("continuous CPU profiling isn't available: %s", error.c_str());
+    continuous_warned_ = true;
+    return;
+  }
+  continuous_ = std::move(profiler);
+  continuous_interval_ = interval;
+  Debug("continuous CPU profiling: an export every %" PRIu64 " ms", interval);
+}
+
+void Agent::SendContinuous(std::shared_ptr<ProfilesRequest> request, size_t samples) {
+  if (stopping_ || impl_->profiles == nullptr || !request) return;
+  auto* call = new UnaryCall<otlp_profiles::ExportProfilesServiceResponse>(this);
+  call->ctx.set_compression_algorithm(GRPC_COMPRESS_GZIP);
+  call->done = [this](const grpc::Status& s) {
+    if (s.ok()) profiles_sent_++;
+    else Debug("continuous profile not taken: %s", s.error_message().c_str());
+  };
+  Track(call);
+  call->rpc = impl_->profiles->PrepareAsyncExport(&call->ctx, *request, &impl_->cq);
+  call->rpc->StartCall();
+  call->rpc->Finish(&call->resp, &call->status, call);
+  Debug("continuous profile: %zu samples", samples);
+}
+
 bool Agent::Exit(const ExitInfo& exit, std::chrono::milliseconds timeout) {
   struct Waiter {
     std::mutex mu;
@@ -1235,8 +1297,13 @@ bool Agent::Exit(const ExitInfo& exit, std::chrono::milliseconds timeout) {
     if (exited_ || stopping_ || impl_->nsolid == nullptr) return finish(false);
     exited_ = true;
     CancelTimer(metrics_timer_);
-    // What was logged or traced on the way out goes first.
+    // What was logged or traced on the way out goes first, and the
+    // continuous profile's last windows.
     FlushTelemetry();
+    if (continuous_) {
+      std::unique_ptr<ContinuousProfiler> stopped = std::move(continuous_);
+      SendContinuous(stopped->Stop(), 0);
+    }
     ga::ExitEvent ev;
     Common(ev.mutable_common(), "", "exit");
     ev.mutable_body()->set_code(exit.code);

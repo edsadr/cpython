@@ -29,9 +29,11 @@ _MESSAGE_PROTOS = [
     "opentelemetry/proto/metrics/v1/metrics.proto",
     "opentelemetry/proto/trace/v1/trace.proto",
     "opentelemetry/proto/logs/v1/logs.proto",
+    "opentelemetry/proto/profiles/v1development/profiles.proto",
     "opentelemetry/proto/collector/metrics/v1/metrics_service.proto",
     "opentelemetry/proto/collector/trace/v1/trace_service.proto",
     "opentelemetry/proto/collector/logs/v1/logs_service.proto",
+    "opentelemetry/proto/collector/profiles/v1development/profiles_service.proto",
 ]
 
 
@@ -57,6 +59,8 @@ class _Protos:
         self.otlp_metrics = imp("opentelemetry.proto.collector.metrics.v1.metrics_service_pb2")
         self.otlp_trace = imp("opentelemetry.proto.collector.trace.v1.trace_service_pb2")
         self.otlp_logs = imp("opentelemetry.proto.collector.logs.v1.logs_service_pb2")
+        self.otlp_profiles = imp(
+            "opentelemetry.proto.collector.profiles.v1development.profiles_service_pb2")
 
 
 _protos: _Protos | None = None
@@ -316,7 +320,7 @@ class MockConsole:
             "ExportSourceCode": unary("ExportSourceCode", p.source_code.SourceCodeEvent),
             "ExportStartupTimes": unary("ExportStartupTimes", p.startup_times.StartupTimesEvent),
         })
-        om, ot, ol = p.otlp_metrics, p.otlp_trace, p.otlp_logs
+        om, ot, ol, op = p.otlp_metrics, p.otlp_trace, p.otlp_logs, p.otlp_profiles
         otlp = [
             grpc.method_handlers_generic_handler(
                 "opentelemetry.proto.collector.metrics.v1.MetricsService",
@@ -330,5 +334,9 @@ class MockConsole:
                 "opentelemetry.proto.collector.logs.v1.LogsService",
                 {"Export": unary("OtlpLogs", ol.ExportLogsServiceRequest,
                                  ol.ExportLogsServiceResponse)}),
+            grpc.method_handlers_generic_handler(
+                "opentelemetry.proto.collector.profiles.v1development.ProfilesService",
+                {"Export": unary("OtlpProfiles", op.ExportProfilesServiceRequest,
+                                 op.ExportProfilesServiceResponse)}),
         ]
         return (nsolid, *otlp)

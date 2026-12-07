@@ -45,6 +45,9 @@ struct Config {
   bool tracing_enabled = false;
   uint32_t tracing_modules_blacklist = 0;
   bool cont_cpu_profile = false;
+  // N|Solid's contCpuProfileInterval: here, ms between continuous profile
+  // exports (at least 1000).
+  uint64_t cont_cpu_profile_interval = 30000;
   bool assets_enabled = true;
   double trace_sample_rate = 1.0;
   bool source_code_enabled = true;

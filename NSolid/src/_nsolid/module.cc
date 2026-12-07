@@ -605,7 +605,7 @@ PyObject* GetConfig(PyObject*, PyObject*) {
     Py_DECREF(s);
   }
   return Py_BuildValue(
-      "{s:s,s:s,s:s,s:s,s:s,s:N,s:K,s:K,s:K,s:O,s:O,s:O,s:d,s:O,s:O,s:O,s:O}", "app",
+      "{s:s,s:s,s:s,s:s,s:s,s:N,s:K,s:K,s:K,s:O,s:O,s:O,s:d,s:O,s:O,s:O,s:O,s:O,s:K}", "app",
       c.app.c_str(),
       "appVersion", c.app_version.c_str(), "hostname", c.hostname.c_str(), "env", c.env.c_str(),
       "grpc", c.grpc.c_str(), "tags", tags, "interval",
@@ -618,7 +618,9 @@ PyObject* GetConfig(PyObject*, PyObject*) {
       "sourceCodeEnabled", c.source_code_enabled ? Py_True : Py_False, "redactSnapshots",
       c.redact_snapshots ? Py_True : Py_False, "grpcInsecure",
       c.grpc_insecure ? Py_True : Py_False, "asyncioTracking",
-      c.asyncio_tracking ? Py_True : Py_False);
+      c.asyncio_tracking ? Py_True : Py_False, "contCpuProfile",
+      c.cont_cpu_profile ? Py_True : Py_False, "contCpuProfileInterval",
+      static_cast<unsigned long long>(c.cont_cpu_profile_interval));
 }
 
 PyObject* Status(PyObject*, PyObject*) {
@@ -633,13 +635,14 @@ PyObject* Status(PyObject*, PyObject*) {
   }
   using ull = unsigned long long;
   return Py_BuildValue(
-      "{s:s,s:O,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}", "id", id.c_str(), "connected",
+      "{s:s,s:O,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}", "id", id.c_str(), "connected",
       s.connected ? Py_True : Py_False, "sessions", static_cast<ull>(s.sessions), "commands",
       static_cast<ull>(s.commands), "exports_ok", static_cast<ull>(s.exports_ok),
       "exports_failed", static_cast<ull>(s.exports_failed), "metrics_exports",
       static_cast<ull>(s.metrics_exports), "logs_sent", static_cast<ull>(s.logs_sent),
       "logs_dropped", static_cast<ull>(s.logs_dropped), "spans_sent",
-      static_cast<ull>(s.spans_sent), "spans_dropped", static_cast<ull>(s.spans_dropped));
+      static_cast<ull>(s.spans_sent), "spans_dropped", static_cast<ull>(s.spans_dropped),
+      "profiles_sent", static_cast<ull>(s.profiles_sent));
 }
 
 // log(scope, time_ns, observed_ns, severity, severity_text, body, attributes,
