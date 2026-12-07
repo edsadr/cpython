@@ -149,6 +149,10 @@ const std::map<std::string, Field>& Fields() {
        {[](Config* c, const PatchValue& v) {
          return SetBool(&Config::source_code_enabled, c, v);
        }}},
+      {"gilHoldThreshold",
+       {[](Config* c, const PatchValue& v) {
+         return SetUnsigned(&Config::gil_hold_threshold, c, v, true);
+       }}},
       {"disableSnapshots",
        {[](Config* c, const PatchValue& v) { return SetBool(&Config::disable_snapshots, c, v); }}},
   };
@@ -190,6 +194,8 @@ void ApplyReconfigure(Config* c, const grpcagent::ReconfigureBody& b) {
   if (b.has_tracesamplerate() && b.tracesamplerate() >= 0 && b.tracesamplerate() <= 1)
     c->trace_sample_rate = b.tracesamplerate();
   if (b.has_sourcecodeenabled()) c->source_code_enabled = b.sourcecodeenabled();
+  if (b.has_gilholdthreshold() && b.gilholdthreshold() > 0)
+    c->gil_hold_threshold = b.gilholdthreshold();
 }
 
 void ToReconfigure(const Config& c, grpcagent::ReconfigureBody* b) {
@@ -208,6 +214,7 @@ void ToReconfigure(const Config& c, grpcagent::ReconfigureBody* b) {
   b->set_assetsenabled(c.assets_enabled);
   b->set_tracesamplerate(c.trace_sample_rate);
   b->set_sourcecodeenabled(c.source_code_enabled);
+  b->set_gilholdthreshold(c.gil_hold_threshold);
   // ebpfProfiling stays unset: the agent doesn't run eBPF profiling itself.
 }
 

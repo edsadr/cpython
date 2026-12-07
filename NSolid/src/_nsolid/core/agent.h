@@ -159,6 +159,22 @@ class Agent {
   void SendAssetError(const std::string& request_id, const std::string& command,
                       uint64_t thread_id, int code, const std::string& message);
 
+  // Long GIL holds: T1 reads the GIL every tick, without it.
+  void ScheduleGilWatch();
+  void WatchGil();
+  // A blocked event: an event loop's, or a GIL hold. Its stack is the
+  // thread's at handle, read with sampler; none if sampler is null.
+  struct Blocked {
+    int reason = 0;  // a grpcagent::BlockedReason
+    int32_t thread_id = 0;
+    uint64_t blocked_ms = 0;
+    int32_t loop_id = 0;
+    int32_t callbacks = 0;
+    uint64_t gil_holder = 0;  // native id, with BLOCKED_REASON_GIL_HOLD
+  };
+  void SendBlocked(const Blocked& b, StackSampler* sampler, uint64_t handle);
+  void SendUnblocked(const Blocked& b);
+
   uint64_t AddTimer(uint64_t delay_ms, std::function<void()> fn);
   void CancelTimer(uint64_t id);
   void RunDueTimers();
@@ -210,6 +226,18 @@ class Agent {
   uint64_t profile_token_ = 0;
   // Python's names for the threads, as they were when the profile started.
   std::map<uint64_t, std::string> profile_names_;
+  // The GIL watch: its own sampler, and the hold it is timing.
+  uint64_t gil_timer_ = 0;
+  std::unique_ptr<StackSampler> gil_sampler_;
+  bool gil_unwatched_ = false;  // this interpreter's GIL can't be read
+  struct GilHold {
+    uint64_t since_ns = 0;  // first seen held while another thread waited; 0: none
+    uint64_t switches = 0;
+    uint64_t holder = 0;
+    uint64_t native_id = 0;
+    bool reported = false;
+  };
+  GilHold gil_hold_;
 
   // Posted tasks.
   std::mutex post_mu_;

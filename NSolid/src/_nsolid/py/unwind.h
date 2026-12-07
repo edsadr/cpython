@@ -37,6 +37,17 @@ typedef struct {
   int32_t addrq; /* the instruction, in code units; -1 if unknown */
 } nsolid_pyframe;
 
+/* The main interpreter's GIL, as one read of it finds it. */
+typedef struct {
+  int locked;
+  /* Another thread waited for the GIL past its switch interval and asked the
+   * holder to let it go. */
+  int requested;
+  /* Bumped each time another thread takes the GIL. */
+  uint64_t switches;
+  uint64_t holder; /* the last holder's PyThreadState, as a handle */
+} nsolid_gil;
+
 /* With the GIL, on any thread of the main interpreter. 0, or -1 with the
  * reason in err. */
 int nsolid_unwind_init(char* err, size_t err_len);
@@ -53,6 +64,13 @@ size_t nsolid_unwind_scratch_size(int max);
  * if the stack couldn't be read whole (it changed under the walk). Past max
  * frames the outermost ones are left out. */
 int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scratch);
+
+/* The GIL's state: 0, or -1 if it can't be read. */
+int nsolid_unwind_gil(nsolid_gil* out);
+
+/* A thread's native id (threading.get_native_id()), or 0 if it can't be
+ * read. */
+uint64_t nsolid_unwind_native_id(uint64_t tstate);
 
 /* A str as UTF-8: its length, or -1. At most len bytes are written; the
  * length is the whole string's. */

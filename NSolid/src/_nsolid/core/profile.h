@@ -40,6 +40,16 @@ class StackSampler {
     uint64_t handle = 0;
     bool main = false;
   };
+  // The main interpreter's GIL, as one read finds it.
+  struct Gil {
+    bool locked = false;
+    // Another thread waited past the switch interval and asked the holder
+    // to let go.
+    bool requested = false;
+    uint64_t switches = 0;  // bumped each time another thread takes it
+    uint64_t holder = 0;    // the last holder, as a Stack() handle
+    uint64_t holder_native_id = 0;
+  };
   virtual ~StackSampler() = default;
   // False if the list couldn't be read this time.
   virtual bool Threads(std::vector<Thread>* out) = 0;
@@ -48,6 +58,8 @@ class StackSampler {
   virtual const ProfileFunction& Function(uint32_t id) const = 0;
   // The native id of the thread the garbage collector runs on, or 0.
   virtual uint64_t GcThread() = 0;
+  // False if the GIL can't be read (or there is none).
+  virtual bool ReadGil(Gil* out) { return false; }
 };
 
 // The line of the instruction at addrq (in code units), from a code

@@ -3,6 +3,7 @@
 #define Py_BUILD_CORE_MODULE 1
 #include <Python.h>
 
+#include "internal/pycore_ceval.h"
 #include "internal/pycore_frame.h"
 #include "internal/pycore_interp.h"
 #include "internal/pycore_runtime.h"
@@ -51,6 +52,7 @@
 
 static PyInterpreterState* interp;
 static unsigned long main_ident;
+static uintptr_t gil; /* the main interpreter's struct _gil_runtime_state */
 static int ready;
 
 typedef struct {
@@ -156,6 +158,7 @@ int nsolid_unwind_init(char* err, size_t err_len) {
   interp = PyInterpreterState_Main();
   if (interp == NULL) return Fail(err, err_len, "no main interpreter");
   main_ident = interp->runtime->main_thread;
+  gil = (uintptr_t)interp->ceval.gil;
 #if PY_VERSION_HEX >= 0x030D0000
   if (CheckDebugOffsets(err, err_len) != 0) return -1;
 #endif
@@ -246,6 +249,46 @@ int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scr
     written++;
   }
   return written;
+}
+
+int nsolid_unwind_gil(nsolid_gil* out) {
+  if (!ready || gil == 0) return -1;
+  struct _gil_runtime_state g;
+  if (Read(gil, &g, sizeof g) != 0) return -1;
+#if PY_VERSION_HEX >= 0x030D0000
+  out->locked = g.locked > 0;
+  out->holder = (uintptr_t)g.last_holder;
+#else
+  out->locked = g.locked._value > 0;
+  out->holder = (uintptr_t)g.last_holder._value;
+#endif
+  out->switches = (uint64_t)g.switch_number;
+  out->requested = 0;
+#if PY_VERSION_HEX >= 0x030D0000
+  /* A waiting thread asks on the holder's own eval breaker. */
+  if (out->holder != 0) {
+    uintptr_t breaker = 0;
+    if (Read(out->holder + offsetof(PyThreadState, eval_breaker), &breaker, sizeof breaker) != 0)
+      return -1;
+    out->requested = (breaker & _PY_GIL_DROP_REQUEST_BIT) != 0;
+  }
+#else
+  /* The interpreter's, in 3.12. */
+  int request = 0;
+  if (Read((uintptr_t)interp + offsetof(PyInterpreterState, ceval.gil_drop_request), &request,
+           sizeof request) != 0)
+    return -1;
+  out->requested = request != 0;
+#endif
+  return 0;
+}
+
+uint64_t nsolid_unwind_native_id(uint64_t tstate) {
+  if (!ready || tstate == 0) return 0;
+  unsigned long id = 0;
+  if (Read((uintptr_t)tstate + offsetof(PyThreadState, native_thread_id), &id, sizeof id) != 0)
+    return 0;
+  return (uint64_t)id;
 }
 
 /* UTF-8 for one code point; the buffer has room for 4 bytes. */

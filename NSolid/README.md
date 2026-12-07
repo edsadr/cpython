@@ -70,6 +70,16 @@ license.
   global provider, so once the application sets its own, that one takes
   over. `traceSampleRate` decides by trace id, as OpenTelemetry's
   `TraceIdRatioBased` does, so a trace is sent whole or not at all.
+- **GIL holds**: a thread that keeps the GIL while another waits for it,
+  past `gilHoldThreshold` (200 ms unless set), is a blocked event with
+  reason `BLOCKED_REASON_GIL_HOLD`: the holding thread's native id
+  (`gil_holder_thread_id`), how long it has held the GIL, and its Python
+  stack, within the threshold and one tick of the first thread asking.
+  When it lets go, an unblocked event gives the whole hold. Python code lets
+  the GIL go within the switch interval (`sys.getswitchinterval()`, 5 ms)
+  of another thread asking, so a long hold is native code that keeps it: a
+  C extension, a `ctypes.PyDLL` call, a long regular expression match. A
+  thread holding the GIL with none waiting isn't reported.
 - **Source code** of a module the process loaded, when the Console asks.
 - **CPU profiles**, when the Console asks, in V8's `.cpuprofile` format, so
   the Console reads them as Node.js profiles. Each frame is a Python
@@ -114,6 +124,7 @@ follow N|Solid's.
 | `NSOLID_TRACING_ENABLED` | `tracingEnabled` | `false` | Send the application's OpenTelemetry spans. |
 | `NSOLID_TRACE_SAMPLE_RATE` | `traceSampleRate` | `1` | The share of traces sent, from 0 to 1. |
 | `NSOLID_LOG_LEVEL` | `logLevel` | `WARNING` | The lowest level of the log records sent: a `logging` level's name or number, or `off`. |
+| `NSOLID_GIL_HOLD_THRESHOLD` | `gilHoldThreshold` | `200` | Milliseconds a thread may hold the GIL while another waits for it before the hold is reported. The Console's own setting: N\|Solid has none. |
 | `NSOLID_PAUSE_METRICS` | `pauseMetrics` | `false` | Collect metrics without sending them. |
 | `NSOLID_SOURCE_CODE_ENABLED` | `sourceCodeEnabled` | `true` | Let the Console read loaded modules' source. |
 | `NSOLID_DEBUG` | | | The agent's own debug lines, on stderr. |
@@ -141,7 +152,12 @@ linked into the extension module `_nsolid` with nothing exported but
 
 - **T1**, the I/O thread, holds the connection to the Console: the Command
   stream, every export, the metrics timer. It never attaches a Python thread
-  state, so a stuck GIL never stops it.
+  state, so a stuck GIL never stops it. Every quarter of `gilHoldThreshold`
+  (5 to 100 ms) it reads the GIL the way the CPU profiler reads stacks
+  (below): whether it is held and by which thread, how often it changed
+  hands, and whether a waiting thread asked the holder to let go (3.12 keeps
+  that request on the interpreter, later versions on the holder's thread
+  state). The same holder and count with the request pending is a hold.
 - **T2**, the Python worker, attaches to the interpreter only to run what
   needs it (the package inventory, source code), then detaches.
 

@@ -43,6 +43,7 @@ _BOOLS = {
 _INTS = {
     "NSOLID_INTERVAL": "interval",
     "NSOLID_BLOCKED_LOOP_THRESHOLD": "blockedLoopThreshold",
+    "NSOLID_GIL_HOLD_THRESHOLD": "gilHoldThreshold",
 }
 
 

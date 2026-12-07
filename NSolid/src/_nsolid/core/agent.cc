@@ -321,6 +321,7 @@ void Agent::Stop() {
       stopping_ = true;
       CancelTimer(metrics_timer_);
       CancelTimer(reconnect_timer_);
+      CancelTimer(gil_timer_);
       // Its thread ends here; its profile is never sent.
       if (profiler_) profiler_->Stop();
       profiler_.reset();
@@ -439,6 +440,7 @@ void Agent::Loop() {
   if (SampleProcess(host_, &prev_sample_)) have_prev_ = true;
   OpenCommandStream();
   ScheduleMetrics();
+  ScheduleGilWatch();
 
   const uint64_t stop_grace_ns = 2000000000ull;
   uint64_t stop_started = 0;
@@ -589,6 +591,109 @@ void Agent::OnConfigChanged() {
     CancelTimer(metrics_timer_);
     ScheduleMetrics();
   }
+}
+
+// A tick is a quarter of the threshold, between 5 and 100 ms: a hold is
+// reported within the threshold and one tick of the first waiter's request.
+void Agent::ScheduleGilWatch() {
+  if (gil_unwatched_) return;
+  uint64_t tick = std::clamp<uint64_t>(config().gil_hold_threshold / 4, 5, 100);
+  gil_timer_ = AddTimer(tick, [this] {
+    WatchGil();
+    ScheduleGilWatch();
+  });
+}
+
+// One thread holding the GIL while another waits for it is a hold: the same
+// holder and switch count, with a drop request pending, tick after tick.
+// Past gilHoldThreshold it is reported once, with the holder's stack, and
+// again when it ends.
+void Agent::WatchGil() {
+  if (gil_sampler_ == nullptr) {
+    std::string error;
+    gil_sampler_ = bridge_->NewSampler(&error);
+    if (gil_sampler_ == nullptr) {
+      Debug("GIL holds aren't watched: %s", error.c_str());
+      gil_unwatched_ = true;
+      return;
+    }
+  }
+  StackSampler::Gil gil;
+  if (!gil_sampler_->ReadGil(&gil)) return;
+  uint64_t now = MonotonicNs();
+  bool waited = gil.locked && gil.requested && gil.holder != 0;
+  if (waited && gil_hold_.since_ns != 0 && gil.switches == gil_hold_.switches &&
+      gil.holder == gil_hold_.holder) {
+    uint64_t held_ms = (now - gil_hold_.since_ns) / 1000000;
+    if (!gil_hold_.reported && held_ms >= config().gil_hold_threshold) {
+      gil_hold_.reported = true;
+      Blocked b;
+      b.reason = ga::BLOCKED_REASON_GIL_HOLD;
+      b.blocked_ms = held_ms;
+      b.gil_holder = gil_hold_.native_id;
+      SendBlocked(b, gil_sampler_.get(), gil_hold_.holder);
+    }
+    return;
+  }
+  if (gil_hold_.reported) {
+    Blocked b;
+    b.reason = ga::BLOCKED_REASON_GIL_HOLD;
+    b.blocked_ms = (now - gil_hold_.since_ns) / 1000000;
+    SendUnblocked(b);
+  }
+  gil_hold_ = GilHold{};
+  if (waited) {
+    gil_hold_.since_ns = now;
+    gil_hold_.switches = gil.switches;
+    gil_hold_.holder = gil.holder;
+    gil_hold_.native_id = gil.holder_native_id;
+  }
+}
+
+void Agent::SendBlocked(const Blocked& b, StackSampler* sampler, uint64_t handle) {
+  if (impl_->nsolid == nullptr || exited_) return;
+  ga::BlockedLoopEvent ev;
+  Common(ev.mutable_common(), "", "loop_blocked");
+  ga::BlockedLoopBody* body = ev.mutable_body();
+  body->set_thread_id(b.thread_id);
+  body->set_blocked_for(static_cast<int32_t>(std::min<uint64_t>(b.blocked_ms, INT32_MAX)));
+  body->set_loop_id(b.loop_id);
+  body->set_callback_cntr(b.callbacks);
+  body->set_reason(static_cast<ga::BlockedReason>(b.reason));
+  if (b.gil_holder != 0) body->set_gil_holder_thread_id(static_cast<int64_t>(b.gil_holder));
+  std::vector<StackFrame> frames;
+  // A stack that changed under the walk is left out; the event still goes.
+  if (sampler != nullptr && handle != 0 && sampler->Stack(handle, &frames)) {
+    for (const StackFrame& f : frames) {
+      const ProfileFunction& fn = sampler->Function(f.function);
+      ga::Stack* st = body->add_stack();
+      st->set_script_name(fn.file);
+      st->set_function_name(fn.name);
+      st->set_line_number(f.line);
+    }
+  }
+  auto* call = new UnaryCall<ga::EventResponse>(this);
+  Track(call);
+  call->rpc = impl_->nsolid->PrepareAsyncExportBlockedLoop(&call->ctx, ev, &impl_->cq);
+  call->rpc->StartCall();
+  call->rpc->Finish(&call->resp, &call->status, call);
+}
+
+void Agent::SendUnblocked(const Blocked& b) {
+  if (impl_->nsolid == nullptr || exited_) return;
+  ga::UnblockedLoopEvent ev;
+  Common(ev.mutable_common(), "", "loop_unblocked");
+  ga::UnblockedLoopBody* body = ev.mutable_body();
+  body->set_thread_id(b.thread_id);
+  body->set_blocked_for(static_cast<int32_t>(std::min<uint64_t>(b.blocked_ms, INT32_MAX)));
+  body->set_loop_id(b.loop_id);
+  body->set_callback_cntr(b.callbacks);
+  body->set_reason(static_cast<ga::BlockedReason>(b.reason));
+  auto* call = new UnaryCall<ga::EventResponse>(this);
+  Track(call);
+  call->rpc = impl_->nsolid->PrepareAsyncExportUnblockedLoop(&call->ctx, ev, &impl_->cq);
+  call->rpc->StartCall();
+  call->rpc->Finish(&call->resp, &call->status, call);
 }
 
 void Agent::ScheduleMetrics() {

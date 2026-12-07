@@ -48,6 +48,8 @@ struct Config {
   bool assets_enabled = true;
   double trace_sample_rate = 1.0;
   bool source_code_enabled = true;
+  // The Console's own settings, for this agent alone.
+  uint64_t gil_hold_threshold = 200;  // ms one thread holds the GIL while others wait
 
   bool disable_snapshots = false;
 };

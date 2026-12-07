@@ -76,6 +76,17 @@ class Sampler : public StackSampler {
 
   uint64_t GcThread() override { return py::GcThread(); }
 
+  bool ReadGil(Gil* out) override {
+    nsolid_gil g;
+    if (nsolid_unwind_gil(&g) != 0) return false;
+    out->locked = g.locked != 0;
+    out->requested = g.requested != 0;
+    out->switches = g.switches;
+    out->holder = g.holder;
+    out->holder_native_id = g.holder != 0 ? nsolid_unwind_native_id(g.holder) : 0;
+    return true;
+  }
+
  private:
   bool Intern(const nsolid_pyframe& f, uint32_t* id) {
     Key key{f.qualname, f.filename, f.linetable, f.firstlineno};
