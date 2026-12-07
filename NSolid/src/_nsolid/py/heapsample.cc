@@ -25,15 +25,22 @@ constexpr int kFilterBits = 18;
 constexpr size_t kFilterSlots = size_t{1} << kFilterBits;
 
 // One domain's hook, as installed: what it wraps. Never freed, since a
-// thread may be inside it, or an allocator chain may still lead to it.
+// thread may be inside it.
 struct Hook {
-  PyMemAllocatorDomain domain;
   PyMemAllocatorEx next;
 };
 
 constexpr PyMemAllocatorDomain kDomains[3] = {PYMEM_DOMAIN_RAW, PYMEM_DOMAIN_MEM,
                                               PYMEM_DOMAIN_OBJ};
-Hook* g_hooks[3] = {nullptr, nullptr, nullptr};  // with the GIL
+// Each domain's latest hook. The hooks find theirs here, not through ctx:
+// they are installed with the ctx of the allocator they wrap, so swapping
+// them changes only function pointers. Other threads call the allocators
+// while they are swapped, a field at a time, and so can't pair a function
+// with another's ctx.
+std::atomic<Hook*> g_hook[3];
+// Whether a domain's chain still holds the hook: on top, or under an
+// allocator something else put over it. With a thread state.
+bool g_installed[3] = {false, false, false};
 
 std::atomic<bool> g_active{false};
 // Bumped at each start, so each thread draws a new countdown.
@@ -126,7 +133,7 @@ int64_t NextInterval(Tls& t) {
   return static_cast<int64_t>(v);
 }
 
-// Under g_mu, with the GIL when code isn't null.
+// Under g_mu, with a thread state when code isn't null.
 uint32_t Child(Session* s, uint32_t parent, PyObject* code) {
   auto [it, added] = s->children.try_emplace(ChildKey{parent, code}, 0);
   if (added) {
@@ -140,7 +147,9 @@ uint32_t Child(Session* s, uint32_t parent, PyObject* code) {
 void Record(void* p, size_t size) {
   uint64_t codes[kMaxDepth];
   // Only a thread with its thread state attached has frames to read, and
-  // then it holds the GIL: the code objects can be kept.
+  // then the frames keep their code objects alive: they can be kept. Free-
+  // threaded builds too: the thread reads its own frames, and an increment
+  // from any attached thread is safe.
   int n = nsolid_unwind_own(codes, g_depth.load(std::memory_order_relaxed));
   if (n < 0) n = 0;
   std::lock_guard<std::mutex> lock(g_mu);
@@ -203,8 +212,19 @@ void Restore(void* p, const Live& l) {
   }
 }
 
-void* HookMalloc(void* ctx, size_t size) {
-  auto* h = static_cast<Hook*>(ctx);
+// The domain's hook. Spins only in the instant after the first install, if
+// this thread sees the hook before the store that preceded it.
+template <int D>
+Hook* Current() {
+  Hook* h;
+  while ((h = g_hook[D].load(std::memory_order_acquire)) == nullptr) {
+  }
+  return h;
+}
+
+template <int D>
+void* HookMalloc(void*, size_t size) {
+  Hook* h = Current<D>();
   Tls& t = tls;
   t.nested++;
   void* p = h->next.malloc(h->next.ctx, size);
@@ -213,8 +233,9 @@ void* HookMalloc(void* ctx, size_t size) {
   return p;
 }
 
-void* HookCalloc(void* ctx, size_t nelem, size_t elsize) {
-  auto* h = static_cast<Hook*>(ctx);
+template <int D>
+void* HookCalloc(void*, size_t nelem, size_t elsize) {
+  Hook* h = Current<D>();
   Tls& t = tls;
   t.nested++;
   void* p = h->next.calloc(h->next.ctx, nelem, elsize);
@@ -223,8 +244,9 @@ void* HookCalloc(void* ctx, size_t nelem, size_t elsize) {
   return p;
 }
 
-void* HookRealloc(void* ctx, void* ptr, size_t size) {
-  auto* h = static_cast<Hook*>(ctx);
+template <int D>
+void* HookRealloc(void*, void* ptr, size_t size) {
+  Hook* h = Current<D>();
   Tls& t = tls;
   if (t.nested > 0) return h->next.realloc(h->next.ctx, ptr, size);
   // Forgotten before the block can move, so a new block at the same address
@@ -245,42 +267,53 @@ void* HookRealloc(void* ctx, void* ptr, size_t size) {
 // No nesting guard: a block the object domain frees through the raw one is
 // forgotten before, so the raw hook finds nothing. Frees are the commonest
 // call, and this keeps them off thread-local storage.
-void HookFree(void* ctx, void* ptr) {
-  auto* h = static_cast<Hook*>(ctx);
+template <int D>
+void HookFree(void*, void* ptr) {
+  Hook* h = Current<D>();
   Take(ptr, nullptr);
   h->next.free(h->next.ctx, ptr);
 }
 
-bool Ours(const PyMemAllocatorEx& a, const Hook* h) {
-  return h != nullptr && a.ctx == h && a.malloc == HookMalloc;
+template <int D>
+PyMemAllocatorEx Ours(void* ctx) {
+  return {ctx, HookMalloc<D>, HookCalloc<D>, HookRealloc<D>, HookFree<D>};
 }
 
-// With the GIL. A hook still in place from an earlier session, passing
-// calls through, is kept; elsewhere a new one wraps what is there.
+PyMemAllocatorEx OursFor(int i, void* ctx) {
+  return i == 0 ? Ours<0>(ctx) : i == 1 ? Ours<1>(ctx) : Ours<2>(ctx);
+}
+
+bool IsOurs(int i, const PyMemAllocatorEx& a) {
+  return a.malloc == OursFor(i, nullptr).malloc;
+}
+
+// With a thread state. A hook still in the chain from an earlier session,
+// passing calls through, is kept; elsewhere a new one wraps what is there.
 void Install() {
   for (int i = 0; i < 3; i++) {
+    if (g_installed[i]) continue;
     PyMemAllocatorEx cur;
     PyMem_GetAllocator(kDomains[i], &cur);
-    if (Ours(cur, g_hooks[i])) continue;
-    auto* h = new Hook{kDomains[i], cur};
-    PyMemAllocatorEx ours = {h, HookMalloc, HookCalloc, HookRealloc, HookFree};
+    g_hook[i].store(new Hook{cur}, std::memory_order_release);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    PyMemAllocatorEx ours = OursFor(i, cur.ctx);
     PyMem_SetAllocator(kDomains[i], &ours);
-    g_hooks[i] = h;
+    g_installed[i] = true;
   }
 }
 
-// With the GIL. Takes each hook out where it is the domain's allocator.
+// With a thread state. Takes each hook out where it is the domain's allocator.
 // One something else holds in its place stays, passing calls through: true
 // if there was one.
 bool Uninstall() {
   bool replaced = false;
   for (int i = 0; i < 3; i++) {
-    if (g_hooks[i] == nullptr) continue;
+    if (!g_installed[i]) continue;
     PyMemAllocatorEx cur;
     PyMem_GetAllocator(kDomains[i], &cur);
-    if (Ours(cur, g_hooks[i])) {
-      PyMem_SetAllocator(kDomains[i], &g_hooks[i]->next);
-      g_hooks[i] = nullptr;
+    if (IsOurs(i, cur)) {
+      PyMem_SetAllocator(kDomains[i], &g_hook[i].load(std::memory_order_relaxed)->next);
+      g_installed[i] = false;
     } else {
       replaced = true;
     }
@@ -297,7 +330,7 @@ Session* Detach() {
   return s;
 }
 
-// With the GIL.
+// With a thread state.
 void Release(Session* s) {
   for (PyObject* code : s->codes) Py_DECREF(code);
   delete s;
@@ -367,15 +400,18 @@ PyObject* HeapSamplingStart(PyObject*, PyObject* const* args, Py_ssize_t nargs) 
     PyErr_SetString(PyExc_ValueError, "interval and depth are at least 1");
     return nullptr;
   }
-#ifdef Py_GIL_DISABLED
-  return PyUnicode_FromString("free-threaded builds don't take heap sampling yet");
-#else
-  {
-    std::lock_guard<std::mutex> lock(g_mu);
-    if (g_session != nullptr) return PyUnicode_FromString("heap sampling is running");
-  }
   auto* s = new Session;
   s->interval = interval;
+  {
+    // Claimed first: without a GIL, two threads could start at once. No hook
+    // uses the session until g_active is set.
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (g_session != nullptr) {
+      delete s;
+      return PyUnicode_FromString("heap sampling is running");
+    }
+    g_session = s;
+  }
   for (auto& slot : g_filter) slot.store(0, std::memory_order_relaxed);
   g_interval.store(interval, std::memory_order_relaxed);
   g_depth.store(static_cast<int>(depth < kMaxDepth ? depth : kMaxDepth),
@@ -384,11 +420,9 @@ PyObject* HeapSamplingStart(PyObject*, PyObject* const* args, Py_ssize_t nargs) 
   Install();
   {
     std::lock_guard<std::mutex> lock(g_mu);
-    g_session = s;
-    g_active.store(true, std::memory_order_relaxed);
+    if (g_session == s) g_active.store(true, std::memory_order_relaxed);
   }
   Py_RETURN_NONE;
-#endif
 }
 
 PyObject* HeapSamplingStop(PyObject*, PyObject*) {

@@ -14,6 +14,10 @@
 // hook when it stops, so heap sampling refuses to start under it (the
 // caller checks, from Python). A hook something else still wraps when
 // sampling stops stays in place, passing every call through.
+//
+// "With a thread state" below: the GIL, where there is one. Free-threaded
+// builds sample too. Swapping the allocators while other threads allocate
+// is what tracemalloc does there as well.
 #pragma once
 
 #define PY_SSIZE_T_CLEAN
@@ -21,12 +25,12 @@
 
 namespace nsolid::py {
 
-// _nsolid._heap_sampling_start(interval, depth): with the GIL. Starts
+// _nsolid._heap_sampling_start(interval, depth): with a thread state. Starts
 // sampling every interval bytes on average, keeping depth frames of each
 // stack. None, or why it can't (a str).
 PyObject* HeapSamplingStart(PyObject* self, PyObject* const* args, Py_ssize_t nargs);
 
-// _nsolid._heap_sampling_stop(): with the GIL. Stops it, and returns
+// _nsolid._heap_sampling_stop(): with a thread state. Stops it, and returns
 // (nodes, samples, replaced). nodes: (parent index, code object or None,
 // estimated live bytes) for each node of the call tree, the root first, a
 // parent before its children; None is code with no Python frame. samples:
@@ -35,7 +39,7 @@ PyObject* HeapSamplingStart(PyObject* self, PyObject* const* args, Py_ssize_t na
 // have been missed. RuntimeError if none runs.
 PyObject* HeapSamplingStop(PyObject* self, PyObject* noargs);
 
-// _nsolid._heap_sampling_abort(): with the GIL. Stops one, if it runs, for
+// _nsolid._heap_sampling_abort(): with a thread state. Stops one, if it runs, for
 // nothing.
 PyObject* HeapSamplingAbort(PyObject* self, PyObject* noargs);
 

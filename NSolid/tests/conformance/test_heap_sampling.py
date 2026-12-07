@@ -5,8 +5,11 @@ standing for the bytes its sampling missed. Mirrors N|Solid's
 test-grpc-heap-sampling.mjs."""
 
 import json
+import os
+import subprocess
 import textwrap
 
+from conftest import PYTHON
 from google.protobuf import struct_pb2
 
 # The app tells when the window opens by the object allocator changing. It
@@ -348,3 +351,48 @@ def test_a_subinterpreters_allocations_are_program(console, agent, tmp_path):
     assert a.proc.stdout.readline().strip() == "done"
     a.proc.stdin.write("\n")
     a.proc.stdin.flush()
+
+
+# Hooks going in and out while eight threads allocate, as on a free-threaded
+# build: no thread may pair one allocator's function with another's context.
+CHURN = textwrap.dedent("""\
+    import threading, time
+    import _nsolid
+
+    stop = threading.Event()
+
+    def churn():
+        keep = []
+        while not stop.is_set():
+            keep.append([bytearray(64 * (i % 50 + 1)) for i in range(200)])
+            keep.append({i: str(i) * 3 for i in range(100)})
+            if len(keep) > 50:
+                del keep[:25]
+
+    threads = [threading.Thread(target=churn) for _ in range(8)]
+    for t in threads:
+        t.start()
+    try:
+        for r in range(200):
+            assert _nsolid._heap_sampling_start(4096 if r % 2 else 65536, 32) is None
+            time.sleep(0.002)
+            nodes, samples, replaced = _nsolid._heap_sampling_stop()
+            assert not replaced and nodes
+    finally:
+        stop.set()
+        for t in threads:
+            t.join()
+    print("ok")
+""")
+
+
+def test_hooks_go_in_and_out_while_threads_allocate(tmp_path):
+    script = tmp_path / "churn.py"
+    script.write_text(CHURN)
+    env = dict(os.environ)
+    if extra := env.get("NSOLID_TEST_PYTHONPATH"):
+        env["PYTHONPATH"] = extra
+    out = subprocess.run([PYTHON, str(script)], capture_output=True, text=True, env=env,
+                         timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip() == "ok"

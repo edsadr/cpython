@@ -194,7 +194,10 @@ license.
   take the hook out when it stops; started during the window, it wraps
   the hook and gives it back, and a heap profile can run then too. If
   something else replaces the allocator during the window, the reply is a
-  500. Free-threaded builds answer with a 409 for now.
+  500. Free-threaded builds sample too. Other threads allocate while the
+  hook goes in and out, so it is installed with the context pointer of the
+  allocator it wraps: only function pointers change, and no thread can pair
+  one allocator's function with another's context.
 
   At the default interval, code that does nothing but allocate runs 15 to
   25% slower during the window (x86-64, Python 3.12 and 3.14). Each sample
