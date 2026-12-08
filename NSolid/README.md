@@ -113,7 +113,8 @@ license.
   `thread_id` is one thread's native id (`threading.get_native_id()`), and
   a thread that isn't Python's gets a 410. One profile runs at a time
   (another gets a 409); one without a duration runs 10 seconds, and none
-  more than an hour. Free-threaded builds don't take profiles yet (404).
+  more than an hour. 3.13's experimental free-threaded build takes none
+  (404).
 - **Continuous CPU profiles**, with `contCpuProfile`, as OTLP Profiles, the
   shape N|Solid's eBPF profiler sends, so the Console stores and shows them
   as it does eBPF profiles. The agent reads the stack of every Python thread
