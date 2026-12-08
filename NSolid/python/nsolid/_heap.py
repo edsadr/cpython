@@ -1,11 +1,14 @@
 """The Console's heap commands: heap_census (live objects counted and sized
-by type), heap_profile (tracemalloc's live allocations over a window) and
-heap_sampling (the allocator hook's samples). The native code
-(src/_nsolid/py/heap.cc, heapsample.cc) counts and samples; this names
-what it found and writes the JSON the Console stores.
+by type), snapshot (the object graph), heap_profile (tracemalloc's live
+allocations over a window) and heap_sampling (the allocator hook's
+samples). The native code (src/_nsolid/py/heap.cc, snapshot.cc,
+heapsample.cc) counts, walks and samples; this names what it found and
+writes the JSON the Console stores.
 
 The census names types and their modules, never an object's contents, so it
-is the same whether the request asks for a redacted one or not.
+is the same whether the request asks for a redacted one or not. The snapshot
+(snapshot(), src/_nsolid/py/snapshot.cc) names str contents and dict keys
+too, unless redacted.
 """
 
 from __future__ import annotations
@@ -82,6 +85,23 @@ def census(max_types: int = 0) -> dict:
 
 def census_json(max_types: int = 0) -> bytes:
     return json.dumps(census(max_types), separators=(",", ":")).encode()
+
+
+# --- Heap snapshots: the object graph ----------------------------------------
+#
+# The Console's snapshot: every object the census counts, and what refers to
+# what, in V8's .heapsnapshot layout (src/_nsolid/py/snapshot.h says what
+# becomes a node and how edges are named). Objects are named by their types,
+# as the census names them. The agent writes it from native code
+# (Provider.type_name names the types); this is the same for tests.
+
+
+def snapshot(redacted: bool) -> bytes:
+    """The heap snapshot's JSON: str contents and dict keys that aren't
+    identifiers say "(redacted)" if redacted."""
+    import _nsolid
+
+    return _nsolid._heap_snapshot(redacted, type_name)
 
 
 # --- Heap profiles: tracemalloc over a window --------------------------------

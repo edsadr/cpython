@@ -34,6 +34,7 @@
 #include "py/loop.h"
 #include "py/otel.h"
 #include "py/sampler.h"
+#include "py/snapshot.h"
 #include "py/unwind.h"
 #include "py/worker.h"
 
@@ -253,6 +254,24 @@ class Bridge : public nsolid::PythonBridge {
     if (ok) json->assign(PyBytes_AS_STRING(r), PyBytes_GET_SIZE(r));
     else *error = "heap_census() returns bytes";
     Py_DECREF(r);
+    return ok;
+  }
+
+  bool HeapSnapshot(bool redacted, std::string* json, std::string* error) override {
+    if (provider_ == nullptr) {
+      *error = "no snapshot provider";
+      return false;
+    }
+    // The provider names the types; the walk and the JSON are native, so
+    // the snapshot is written once, where the agent sends it from.
+    PyObject* namer = PyObject_GetAttrString(provider_, "type_name");
+    if (namer == nullptr) {
+      *error = TakeError();
+      return false;
+    }
+    const bool ok = nsolid::py::HeapSnapshot(redacted, namer, json);
+    Py_DECREF(namer);
+    if (!ok) *error = TakeError();
     return ok;
   }
 
@@ -989,6 +1008,8 @@ PyMethodDef methods[] = {
      "Starts a new agent with a new id; returns it."},
     {"_heap_census", nsolid::py::HeapCensus, METH_NOARGS,
      "Live objects by type: (rows, tracked, untracked), rows of (type, count, size)."},
+    {"_heap_snapshot", reinterpret_cast<PyCFunction>(nsolid::py::HeapSnapshotBytes),
+     METH_FASTCALL, "The heap snapshot (redacted, namer) as .heapsnapshot JSON bytes."},
     {"_heap_sampling_start", reinterpret_cast<PyCFunction>(nsolid::py::HeapSamplingStart),
      METH_FASTCALL, "Starts heap sampling (interval, depth): None, or why it can't."},
     {"_heap_sampling_stop", nsolid::py::HeapSamplingStop, METH_NOARGS,

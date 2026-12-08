@@ -154,6 +154,33 @@ license.
    "rest": {"types": 55, "count": 7163, "size": 1678650}}
   ```
 
+- **Heap snapshots**, when the Console asks (`snapshot`): every object the
+  census counts and what refers to what, in V8's `.heapsnapshot` layout
+  (the Asset's `format` is `v8.heapsnapshot`), which Chrome DevTools and
+  the Console read as they read N|Solid's. Each object is a node: a `str`
+  is a `string` named by its text (up to 1,024 characters); `int`,
+  `float`, `complex` and `bool` are `number`; functions are `closure` and
+  code objects `code`, by qualified name; the rest are `object`, named and
+  sized as the census names and sizes them. Each reference is an edge,
+  named where it has a name: a dict's entries by their `str` keys
+  (`property`), small `int` keys (`element`) or `[type]` (`internal`),
+  with a `hidden` edge to each key; a list's or tuple's items (`element`);
+  an instance's attributes, with or without a `__dict__`, its `__slots__`
+  and the fields C types name (`property`); `__class__` (`internal`); a
+  weakref's referent (`weak`); and what else the type's traverse function
+  shows (`hidden`). The root holds `(modules)`, `sys.modules` by name, and
+  `(other roots)`: what nothing reaches from the modules, such as what only
+  a running frame's locals hold. Ids number the nodes of one snapshot:
+  unlike V8's, they don't follow an object from one snapshot to the next.
+  Redacted (`redacted` in the request, or `redactSnapshots`), `str` nodes
+  are named `(redacted)`, as are dict entries whose keys aren't interned;
+  attribute and other identifier names stay. `disableSnapshots` refuses it
+  with a 500, as N|Solid does. `thread_id` must be 0 (else a 400); one
+  runs at a time (another gets a 409). The application waits for the walk,
+  and with the GIL for most of the rest: about 0.8 us an object in all,
+  1.2 seconds, up to 280 MB more memory and a 90 MB snapshot for 1.5
+  million objects (Python 3.12, x86-64).
+
 - **Heap profiles**, when the Console asks (`heap_profile`): what the
   application allocated during the window and still holds at its end, by
   the stack that allocated it. `tracemalloc` traces every allocation, 64
@@ -210,8 +237,6 @@ license.
   to 40% slower. Ending the window takes about 2 us for each sample still
   live, a few milliseconds for each GB left live at the default interval.
 
-Snapshots answer "not available for Python yet" until a later release.
-
 ## Configuration
 
 The agent reads, in this order (the first wins): the arguments to
@@ -243,7 +268,9 @@ follow N|Solid's.
 | `NSOLID_CONT_CPU_PROFILE_INTERVAL` | `contCpuProfileInterval` | `30000` | Milliseconds between continuous profile exports, at least 1000. |
 | `NSOLID_PAUSE_METRICS` | `pauseMetrics` | `false` | Collect metrics without sending them. |
 | `NSOLID_SOURCE_CODE_ENABLED` | `sourceCodeEnabled` | `true` | Let the Console read loaded modules' source. |
-| `NSOLID_ASSETS_ENABLED` | `assetsEnabled` | `true` | Take CPU profiles, heap profiles, heap sampling and heap censuses when the Console asks. Off, each answers with a 500, as N\|Solid's agent does. |
+| `NSOLID_ASSETS_ENABLED` | `assetsEnabled` | `true` | Take CPU profiles, heap profiles, heap sampling, heap censuses and heap snapshots when the Console asks. Off, each answers with a 500, as N\|Solid's agent does. |
+| `NSOLID_REDACT_SNAPSHOTS` | `redactSnapshots` | `false` | Redact every heap snapshot, whatever the request asks: `str` contents and dict keys that aren't identifiers. |
+| `NSOLID_DISABLE_SNAPSHOTS` | `disableSnapshots` | `false` | Refuse heap snapshots with a 500, as N\|Solid's agent does. The Console can't change it. |
 | `NSOLID_DEBUG` | | | The agent's own debug lines, on stderr. |
 
 `python -E` and `python -I` ignore the environment, so the agent doesn't
@@ -278,8 +305,8 @@ linked into the extension module `_nsolid` with nothing exported but
   It reads asyncio's loops on the same kind of tick, against
   `blockedLoopThreshold` (below).
 - **T2**, the Python worker, attaches to the interpreter only to run what
-  needs it (the package inventory, source code, a heap census, the start
-  and end of a heap profile or of heap sampling), then detaches.
+  needs it (the package inventory, source code, a heap census or snapshot,
+  the start and end of a heap profile or of heap sampling), then detaches.
 
 asyncio is timed through `sys.monitoring` (PEP 669), once the application
 imports it. The agent takes tool id 3 or 4, whichever is free, and asks for
@@ -400,8 +427,8 @@ no GIL. The agent does there what it does with one:
 - Its own locks guard its state, not the GIL: threads that call
   `nsolid.start()` at once start one agent.
 - CPU profiles, continuous profiles and crash records read each thread's
-  own copy of the bytecode; heap sampling, heap profiles and heap censuses
-  work as with a GIL.
+  own copy of the bytecode; heap sampling, heap profiles, heap censuses and
+  heap snapshots work as with a GIL.
 - With the GIL off there are no GIL holds. An extension that doesn't
   declare it can run without the GIL turns it on when it is imported, for
   good, and Python warns (`RuntimeWarning`). `cpython.gil.enabled` then

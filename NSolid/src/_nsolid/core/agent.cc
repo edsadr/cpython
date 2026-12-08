@@ -1112,8 +1112,7 @@ void Agent::OnCommand(const void* raw) {
   } else if (cmd == "heap_profile" || cmd == "heap_sampling") {
     StartHeapWindow(rid, &req.args().profile(), cmd);
   } else if (cmd == "snapshot") {
-    SendAssetError(rid, cmd, req.args().profile().thread_id(), 404,
-                   cmd + " is not available for Python yet");
+    StartHeapSnapshot(rid, &req.args().profile());
   }
   // Other commands are ignored, as N|Solid's agent ignores what it doesn't know.
 }
@@ -1303,6 +1302,55 @@ void Agent::StartHeapCensus(const std::string& rid, const void* args_ptr) {
   if (!posted) {
     census_running_ = false;
     SendAssetError(rid, cmd, thread_id, 503, "Python takes no more work");
+  }
+}
+
+// A heap snapshot walks the heap holding the GIL, on T2, as a census does;
+// T1 sends it. The request, or redactSnapshots, redacts it. As N|Solid's
+// agent, disableSnapshots refuses it with N|Solid's code, and one runs at a
+// time.
+void Agent::StartHeapSnapshot(const std::string& rid, const void* args_ptr) {
+  const auto& args = *static_cast<const ga::ProfileArgs*>(args_ptr);
+  const std::string cmd = "snapshot";
+  const uint64_t thread_id = args.thread_id();
+  const std::string metadata = Metadata(args);
+  if (RefuseAssets(rid, cmd, thread_id, metadata)) return;
+  const Config cfg = config();
+  if (cfg.disable_snapshots) {
+    return SendAssetError(rid, cmd, thread_id, 500, "Heap Snapshots disabled(1004)", metadata);
+  }
+  // Python's threads share one heap: thread 0 stands for it.
+  if (thread_id != 0) {
+    return SendAssetError(rid, cmd, thread_id, 400,
+                          "a heap snapshot covers the whole process: ask for thread 0", metadata);
+  }
+  if (snapshot_running_) {
+    return SendAssetError(rid, cmd, thread_id, 409, "Operation already in progress(1001)",
+                          metadata);
+  }
+  const bool redacted = args.heap_snapshot().redacted() || cfg.redact_snapshots;
+  snapshot_running_ = true;
+  bool posted = bridge_->Post([this, rid, cmd, thread_id, redacted, metadata] {
+    auto json = std::make_shared<std::string>();
+    std::string error;
+    const uint64_t start_ms = UnixNs() / 1000000;
+    const bool ok = bridge_->HeapSnapshot(redacted, json.get(), &error);
+    const uint64_t end_ms = UnixNs() / 1000000;
+    Post([this, rid, cmd, thread_id, metadata, json, ok, error, start_ms, end_ms] {
+      snapshot_running_ = false;
+      if (stopping_) return;
+      if (!ok) {
+        return SendAssetError(rid, cmd, thread_id, 500, "heap snapshot failed: " + error,
+                              metadata);
+      }
+      SendAsset(rid, cmd, thread_id, *json, "v8.heapsnapshot", metadata, start_ms, end_ms);
+      Debug("heap snapshot %s: %zu bytes in %" PRIu64 " ms", rid.c_str(), json->size(),
+            end_ms - start_ms);
+    });
+  });
+  if (!posted) {
+    snapshot_running_ = false;
+    SendAssetError(rid, cmd, thread_id, 503, "Python takes no more work", metadata);
   }
 }
 

@@ -82,6 +82,12 @@ class PythonBridge {
     *error = "no heap census here";
     return false;
   }
+  // A heap snapshot of the object graph, in the .heapsnapshot layout; str
+  // contents and dict keys that aren't identifiers redacted. On T2.
+  virtual bool HeapSnapshot(bool redacted, std::string* json, std::string* error) {
+    *error = "no heap snapshot here";
+    return false;
+  }
   // A heap window, on T2: cmd is heap_profile (tracemalloc's) or
   // heap_sampling (the allocator hook's, a sample every interval bytes on
   // average, depth frames deep; 0 leaves either to the agent). Start
@@ -202,6 +208,8 @@ class Agent {
   void SendProfile(const std::map<uint64_t, std::string>& thread_names);
   // A heap census: taken on T2, sent from T1.
   void StartHeapCensus(const std::string& request_id, const void* args);  // a grpcagent::ProfileArgs
+  // A heap snapshot: taken on T2, sent from T1.
+  void StartHeapSnapshot(const std::string& request_id, const void* args);  // a grpcagent::ProfileArgs
   // Sends the error and returns true while assetsEnabled is off.
   bool RefuseAssets(const std::string& request_id, const std::string& cmd, uint64_t thread_id,
                     const std::string& metadata);
@@ -300,6 +308,7 @@ class Agent {
   std::map<uint64_t, std::string> profile_names_;
   // A heap census given to T2 and not sent yet.
   bool census_running_ = false;
+  bool snapshot_running_ = false;  // on T1
   bool heap_profile_running_ = false;
   bool heap_sampling_running_ = false;
   // The continuous profiler, while contCpuProfile is on.

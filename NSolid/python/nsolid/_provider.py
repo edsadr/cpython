@@ -18,6 +18,12 @@ class Provider:
 
         return _heap.census_json(max_types)
 
+    def type_name(self, t: type) -> str:
+        """A heap snapshot's name for an object of type t."""
+        from . import _heap
+
+        return _heap.type_name(t)
+
     def heap_profile_start(self) -> str | None:
         """Starts a heap profile's window: None, or why it can't."""
         from . import _heap

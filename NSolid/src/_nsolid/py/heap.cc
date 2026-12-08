@@ -2,68 +2,17 @@
 #include <Python.h>
 
 #include "py/heap.h"
+#include "py/pointers.h"
+#include "py/sizer.h"
 
 #include <cstdint>
 #include <new>
 #include <unordered_map>
 #include <vector>
 
-#if PY_VERSION_HEX >= 0x030D0000
-// sys.getsizeof() without its argument parsing. Exported from 3.12 to 3.15;
-// from 3.13 on, only the internal headers declare it.
-extern "C" size_t _PySys_GetSizeOf(PyObject*);
-#endif
-
 namespace nsolid::py {
 
 namespace {
-
-// Pointers, each once: open addressing, at most half full, so 16 to 32 bytes
-// an object, where std::unordered_set takes 40 or more.
-class PointerSet {
- public:
-  // False if p was there already. Throws std::bad_alloc.
-  bool Insert(PyObject* p) {
-    if ((size_ + 1) * 2 > slots_.size()) Grow();
-    const size_t mask = slots_.size() - 1;
-    for (size_t i = Hash(p) & mask;; i = (i + 1) & mask) {
-      if (slots_[i] == p) return false;
-      if (slots_[i] == nullptr) {
-        slots_[i] = p;
-        size_++;
-        return true;
-      }
-    }
-  }
-
-  size_t size() const { return size_; }
-
-  // Room for n without growing. Throws std::bad_alloc.
-  void Reserve(size_t n) {
-    size_t slots = 1024;
-    while (slots < n * 2) slots <<= 1;
-    if (slots > slots_.size()) {
-      std::vector<PyObject*> old(slots, nullptr);
-      old.swap(slots_);
-      size_ = 0;
-      for (PyObject* p : old) {
-        if (p != nullptr) Insert(p);
-      }
-    }
-  }
-
- private:
-  static size_t Hash(PyObject* p) {
-    uint64_t x = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p) >> 4);
-    x *= 0x9E3779B97F4A7C15ull;
-    return static_cast<size_t>(x ^ (x >> 32));
-  }
-
-  void Grow() { Reserve(slots_.empty() ? 512 : slots_.size()); }
-
-  std::vector<PyObject*> slots_;
-  size_t size_ = 0;
-};
 
 // What the walk keeps: a reference to every object it counts, so that none
 // goes away, or has its memory reused, before it is sized.
@@ -134,26 +83,19 @@ int Visit(PyObject* o, void* arg) {
   return walk->out_of_memory ? 0 : 1;
 }
 
-// Counts and sizes by type: sys.getsizeof() where the type's __sizeof__ is
-// C code, and the type's basic size where it is Python. A census runs none of
-// the application's code.
+// Counts and sizes by type (sizer.h).
 class Tally {
  public:
-  Tally() : name_(PyUnicode_InternFromString("__sizeof__")) {
-    if (name_ != nullptr) object_sizeof_ = _PyType_Lookup(&PyBaseObject_Type, name_);
-  }
-  ~Tally() { Py_XDECREF(name_); }
-
   // Throws std::bad_alloc.
   void Add(PyObject* o) {
     PyTypeObject* t = Py_TYPE(o);
     // Objects of one type often come together: one lookup for the run.
     if (t != last_type_) {
-      last_ = &EntryFor(t);
+      last_ = &types_[t];
       last_type_ = t;
     }
     last_->count++;
-    last_->size += Size(o, t, last_);
+    last_->size += sizer_.Size(o);
   }
 
   // [(type, count, size)], or null with an error set. The objects counted
@@ -177,37 +119,9 @@ class Tally {
   struct Entry {
     unsigned long long count = 0;
     unsigned long long size = 0;
-    bool c_sizeof = false;
-    bool object_sizeof = false;
-    uint64_t fixed = 0;  // the size of every one, once known
   };
 
-  Entry& EntryFor(PyTypeObject* t) {
-    auto [it, added] = types_.try_emplace(t);
-    if (added && name_ != nullptr) {
-      PyObject* m = _PyType_Lookup(t, name_);  // borrowed; sets no error
-      it->second.c_sizeof = m != nullptr && Py_IS_TYPE(m, &PyMethodDescr_Type);
-      it->second.object_sizeof = m != nullptr && m == object_sizeof_;
-    }
-    return it->second;
-  }
-
-  static uint64_t Size(PyObject* o, PyTypeObject* t, Entry* e) {
-    if (e->fixed != 0) return e->fixed;
-    if (e->c_sizeof) {
-      size_t n = _PySys_GetSizeOf(o);
-      if (n != static_cast<size_t>(-1)) {
-        // object.__sizeof__ on a type without items: the same for every one.
-        if (e->object_sizeof && t->tp_itemsize == 0 && t->tp_is_gc == nullptr) e->fixed = n;
-        return n;
-      }
-      PyErr_Clear();
-    }
-    return t->tp_basicsize > 0 ? static_cast<uint64_t>(t->tp_basicsize) : 0;
-  }
-
-  PyObject* name_;
-  PyObject* object_sizeof_ = nullptr;  // borrowed: object's own
+  Sizer sizer_;
   std::unordered_map<PyTypeObject*, Entry> types_;
   PyTypeObject* last_type_ = nullptr;
   Entry* last_ = nullptr;  // unordered_map keeps its entries where they are

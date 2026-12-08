@@ -10,6 +10,7 @@ COMMANDS = [
     ("heap_profile", {"duration": 100}),
     ("heap_sampling", {"duration": 100}),
     ("heap_census", {"heap_census": {}}),
+    ("snapshot", {"heap_snapshot": {}}),
 ]
 
 

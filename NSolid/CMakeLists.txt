@@ -93,6 +93,7 @@ set_target_properties(nsolid_core PROPERTIES
 python_add_library(_nsolid MODULE WITH_SOABI
   src/_nsolid/module.cc
   src/_nsolid/py/attach.cc
+  src/_nsolid/py/attrs.c
   src/_nsolid/py/crash.cc
   src/_nsolid/py/gc.cc
   src/_nsolid/py/heap.cc
@@ -102,6 +103,7 @@ python_add_library(_nsolid MODULE WITH_SOABI
   src/_nsolid/py/otel.cc
   src/_nsolid/py/sampler.cc
   src/_nsolid/py/selfread.c
+  src/_nsolid/py/snapshot.cc
   src/_nsolid/py/unwind.c
   src/_nsolid/py/worker.cc)
 target_link_libraries(_nsolid PRIVATE nsolid_core)
