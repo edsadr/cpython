@@ -79,13 +79,23 @@ def build_needs_gil(tmp_path):
     return out
 
 
-def gil_enabled(event):
+def metric(event, name):
     for rm in event.message.resource_metrics:
         for sm in rm.scope_metrics:
             for m in sm.metrics:
-                if m.name == "cpython.gil.enabled":
-                    return m.gauge.data_points[0].as_int
+                if m.name == name:
+                    return m
     return None
+
+
+def gil_enabled(event):
+    m = metric(event, "cpython.gil.enabled")
+    return None if m is None else m.gauge.data_points[0].as_int
+
+
+def acquisitions(event):
+    m = metric(event, "cpython.gil.acquisitions")
+    return None if m is None else m.sum.data_points[0].as_int
 
 
 def test_an_extension_that_turns_the_gil_on_shows_in_the_metrics(console, agent, runtime,
@@ -95,17 +105,31 @@ def test_an_extension_that_turns_the_gil_on_shows_in_the_metrics(console, agent,
     if build_needs_gil(tmp_path) is None:
         pytest.skip("no C compiler")
     a = agent(f"""
-        import sys
+        import sys, threading, _nsolid
         sys.path.insert(0, {str(tmp_path)!r})
         sys.stdin.readline()
         import needs_gil
-        print(sys._is_gil_enabled(), flush=True)
+        print(sys._is_gil_enabled(), _nsolid.hooks()["present"], flush=True)
+        def spin():
+            n = 0
+            for _ in range(2_000_000): n += 1
+        threads = [threading.Thread(target=spin) for _ in range(2)]
+        for t in threads: t.start()
+        for t in threads: t.join()
         """ + WAIT)
     s = a.session()
-    console.wait_event("OtlpMetrics", lambda e: e.agent_id == s.agent_id and gil_enabled(e) == 0)
+    off = console.wait_event("OtlpMetrics",
+                             lambda e: e.agent_id == s.agent_id and gil_enabled(e) == 0)
+    # With the GIL off there is nothing to count, on N|Solid's build too.
+    assert acquisitions(off) is None
     a.proc.stdin.write("\n")
     a.proc.stdin.flush()
-    assert a.proc.stdout.readline().strip() == "True"
+    enabled, hooks = a.proc.stdout.readline().split()
+    assert enabled == "True"
     after = time.monotonic()
     console.wait_event("OtlpMetrics", lambda e: e.agent_id == s.agent_id and e.at > after and
                        gil_enabled(e) == 1)
+    # N|Solid's build counts the GIL from when it is on.
+    if hooks == "True":
+        console.wait_event("OtlpMetrics", lambda e: e.agent_id == s.agent_id and
+                           e.at > after and (acquisitions(e) or 0) > 0)

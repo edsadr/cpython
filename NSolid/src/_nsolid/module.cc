@@ -334,6 +334,9 @@ class Bridge : public nsolid::PythonBridge {
   void ReadGil(nsolid::GilSample* out) override {
     nsolid::py::ReadGil(out);
     out->enabled = nsolid_gil_enabled();
+    // A free-threaded build's GIL counts nothing while it is off: its
+    // statistics go from when it is turned on.
+    if (out->enabled == 0) out->present = false;
   }
 
   void ReadLoops(std::vector<nsolid::LoopThread>* out) override { nsolid::py::ReadLoops(out); }

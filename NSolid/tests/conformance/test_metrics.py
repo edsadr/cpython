@@ -119,7 +119,9 @@ def test_gil_only_on_nodesource_build(console, agent, runtime):
     assert ("cpython.gil.enabled" in names) == runtime["free_threaded"]
     if runtime["free_threaded"]:
         assert names["cpython.gil.enabled"].gauge.data_points[0].as_int == 0
-    if not hooks:  # upstream CPython has no GIL statistics to read
+    # Upstream CPython has no GIL statistics to read, and with the GIL off
+    # N|Solid's free-threaded build has nothing to count.
+    if not hooks or runtime["free_threaded"]:
         assert not GIL & set(names)
         return
     assert GIL <= set(names)

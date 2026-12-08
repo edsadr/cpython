@@ -39,7 +39,8 @@ license.
   (`cpython.gil.*`): how often threads take it, wait for it, and for how long.
   On a free-threaded build, `cpython.gil.enabled`: 0 while threads run
   without the GIL, 1 once an extension that doesn't declare it can run
-  without it has turned it on, for good.
+  without it has turned it on, for good; the GIL's own metrics come only
+  from then on, as there is nothing to count before.
   With asyncio, the main thread's loop under N|Solid's names, as thread 0:
   `loopIdleTime` (nanoseconds waiting for I/O, a running total),
   `loopIterations`, and over the last interval `loopIdlePercent` and
@@ -433,8 +434,9 @@ no GIL. The agent does there what it does with one:
 - With the GIL off there are no GIL holds. An extension that doesn't
   declare it can run without the GIL turns it on when it is imported, for
   good, and Python warns (`RuntimeWarning`). `cpython.gil.enabled` then
-  goes from 0 to 1, and holds are reported from then on. `PYTHON_GIL=1`
-  turns it on from the start.
+  goes from 0 to 1. Holds are reported from then on, and on NodeSource's
+  build so are the GIL's counters. `PYTHON_GIL=1` turns it on from the
+  start.
 
 3.13's free-threaded build was experimental: no wheels are built for it,
 and an agent built for it from source takes no CPU profiles.
