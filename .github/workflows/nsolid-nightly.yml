@@ -1,0 +1,170 @@
+name: N|Solid nightly
+
+# What a push doesn't test, every night: N|Solid's agent (NSolid/) against
+# CPython's main branch; on this branch's CPython, free-threaded, under
+# ThreadSanitizer, and under AddressSanitizer; and on the latest release of
+# each Python it supports, which can change after the wheels were built.
+# Each job builds the agent from source with the system's gRPC and runs its
+# conformance suite (NSolid/tools/suite-against.sh).
+#
+# GitHub runs a schedule from the repository's default branch only. Until
+# this file is there, the nightly runs when a push changes it.
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+  push:
+    branches:
+      - 'nsolid/**'
+      - 'python/**'
+    paths:
+      - '.github/workflows/nsolid-nightly.yml'
+      - 'NSolid/tools/suite-against.sh'
+      - 'NSolid/tools/*-suppressions.txt'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_COLOR: 1
+  GRPC_PACKAGES: >-
+    cmake ninja-build libgrpc++-dev libprotobuf-dev protobuf-compiler-grpc
+
+jobs:
+  cpython-main:
+    name: CPython main
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: NSolid
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          repository: python/cpython
+          ref: main
+          path: cpython-main
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: harness
+        with:
+          python-version: '3.12'
+      - name: Build CPython main
+        working-directory: cpython-main
+        run: |
+          sudo ./.github/workflows/posix-deps-apt.sh
+          sudo apt-get install -yq --no-install-recommends $GRPC_PACKAGES
+          ./configure --with-pydebug --prefix="$RUNNER_TEMP/py"
+          make -j"$(nproc)"
+          make altinstall ENSUREPIP=no
+          echo "TARGET=$RUNNER_TEMP/py/bin/python$(./python -c 'import sysconfig; print(sysconfig.get_config_var("LDVERSION"))')" >> "$GITHUB_ENV"
+          git log -1 --format='CPython main at %h (%cs): %s' >> "$GITHUB_STEP_SUMMARY"
+      - name: The agent's suite
+        env:
+          HARNESS: ${{ steps.harness.outputs.python-path }}
+        run: |
+          "$HARNESS" -m pip install -q pytest grpcio grpcio-tools protobuf
+          NSolid/tools/suite-against.sh "$TARGET" "$RUNNER_TEMP/agent"
+
+  sanitizers:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Free-threaded: the agent's own threads and the interpreter's
+          # run at once, as they never do under the GIL.
+          - name: ThreadSanitizer, free-threaded
+            configure: --disable-gil --with-thread-sanitizer
+            sanitizer: thread
+          - name: AddressSanitizer
+            configure: --with-pydebug --with-address-sanitizer --without-pymalloc
+            sanitizer: address
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: harness
+        with:
+          python-version: '3.12'
+      - name: Build CPython
+        env:
+          CONFIGURE: ${{ matrix.configure }}
+        run: |
+          sudo ./.github/workflows/posix-deps-apt.sh
+          sudo apt-get install -yq --no-install-recommends $GRPC_PACKAGES
+          # ThreadSanitizer's shadow memory doesn't fit the default ASLR.
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          ./configure $CONFIGURE --prefix="$RUNNER_TEMP/py"
+          make -j"$(nproc)"
+          make altinstall ENSUREPIP=no
+          echo "TARGET=$RUNNER_TEMP/py/bin/python$(./python -c 'import sysconfig; print(sysconfig.get_config_var("LDVERSION"))')" >> "$GITHUB_ENV"
+      - name: The agent's suite
+        env:
+          HARNESS: ${{ steps.harness.outputs.python-path }}
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          "$HARNESS" -m pip install -q pytest grpcio grpcio-tools protobuf
+          mkdir "$RUNNER_TEMP/reports"
+          # Reports go to files, one per process: a report in a process
+          # whose exit code a test doesn't check would pass unseen. The
+          # crash records' tests raise SIGSEGV on purpose: the agent's
+          # handler gets it, not the sanitizer's. The system's gRPC isn't
+          # built with ThreadSanitizer, which can't see its locks:
+          # NSolid/tools/tsan-suppressions.txt says what else is left out.
+          cat Tools/tsan/suppressions_free_threading.txt \
+            NSolid/tools/tsan-suppressions.txt > "$RUNNER_TEMP/tsan.supp"
+          export TSAN_OPTIONS="suppressions=$RUNNER_TEMP/tsan.supp ignore_noninstrumented_modules=1 handle_segv=0 log_path=$RUNNER_TEMP/reports/tsan"
+          export ASAN_OPTIONS="detect_leaks=0 handle_segv=0 log_path=$RUNNER_TEMP/reports/asan"
+          NSolid/tools/suite-against.sh "$TARGET" "$RUNNER_TEMP/agent" -DNSOLID_SANITIZER="$SANITIZER"
+      - name: Sanitizer reports
+        if: ${{ !cancelled() }}
+        run: |
+          shopt -s nullglob
+          reports=("$RUNNER_TEMP"/reports/*)
+          for r in "${reports[@]}"; do echo "::group::$r"; cat "$r"; echo "::endgroup::"; done
+          echo "${#reports[@]} report(s)"
+          [ "${#reports[@]}" -eq 0 ]
+
+  releases:
+    name: Python ${{ matrix.python }}, latest release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13', '3.14', '3.15', '3.14t', '3.15t']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: NSolid
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: target
+        with:
+          python-version: ${{ matrix.python }}
+          check-latest: true
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: harness
+        with:
+          python-version: '3.12'
+      - name: The agent's suite
+        env:
+          TARGET: ${{ steps.target.outputs.python-path }}
+          HARNESS: ${{ steps.harness.outputs.python-path }}
+        run: |
+          sudo apt-get install -yq --no-install-recommends $GRPC_PACKAGES
+          "$HARNESS" -m pip install -q pytest grpcio grpcio-tools protobuf
+          NSolid/tools/suite-against.sh "$TARGET" "$RUNNER_TEMP/agent"

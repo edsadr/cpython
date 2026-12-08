@@ -123,6 +123,23 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT APPLE AND NOT WIN32)
   endif()
 endif()
 
+# A sanitizer build, for the nightly CI: NSOLID_SANITIZER=thread or address.
+# The system's protobuf and gRPC aren't built with ThreadSanitizer, and their
+# headers lay classes out differently under it (protobuf's MapFieldBase gains
+# two counters): seeing __SANITIZE_THREAD__, the agent's code would disagree
+# with the libraries about them and corrupt maps. GCC lets the macro be
+# hidden while the code is still instrumented; clang's __has_feature can't be.
+set(NSOLID_SANITIZER "" CACHE STRING "Build the agent with a sanitizer: thread or address")
+if(NSOLID_SANITIZER)
+  foreach(t IN ITEMS _nsolid nsolid_core nsolid_proto)
+    target_compile_options(${t} PRIVATE -fsanitize=${NSOLID_SANITIZER} -fno-omit-frame-pointer)
+    if(NSOLID_SANITIZER STREQUAL "thread")
+      target_compile_options(${t} PRIVATE -U__SANITIZE_THREAD__)
+    endif()
+  endforeach()
+  target_link_options(_nsolid PRIVATE -fsanitize=${NSOLID_SANITIZER})
+endif()
+
 # Only PyInit__nsolid leaves the extension.
 if(APPLE)
   target_link_options(_nsolid PRIVATE "LINKER:-exported_symbol,_PyInit__nsolid")

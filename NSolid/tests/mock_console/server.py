@@ -127,6 +127,10 @@ class Session:
 
 
 class MockConsole:
+    # Every wait takes this many times longer: the harness raises it for
+    # builds that run Python slower (conftest.SLOW).
+    slow: float = 1
+
     def __init__(self, *, refuse: grpc.StatusCode | None = None, tls: ServerTls | None = None,
                  port: int = 0):
         self.p = load_protos()
@@ -177,7 +181,7 @@ class MockConsole:
 
     def wait_session(self, timeout: float = 10, after: int = 0) -> Session:
         with self._cv:
-            ok = self._cv.wait_for(lambda: len(self.sessions) > after, timeout)
+            ok = self._cv.wait_for(lambda: len(self.sessions) > after, timeout * self.slow)
             if not ok:
                 raise TimeoutError("no Command stream opened")
             return self.sessions[after]
@@ -216,7 +220,7 @@ class MockConsole:
                 found = find()
                 return found is not None
 
-            if not self._cv.wait_for(ready, timeout):
+            if not self._cv.wait_for(ready, timeout * self.slow):
                 seen = sorted({e.method for e in self.events})
                 raise TimeoutError(f"no {method} event; saw {seen}")
             return found  # type: ignore[return-value]

@@ -1,0 +1,15 @@
+# ThreadSanitizer suppressions for N|Solid's agent. The nightly CI adds them
+# to CPython's Tools/tsan/suppressions_free_threading.txt and runs with
+# ignore_noninstrumented_modules=1: the system's gRPC, protobuf and abseil
+# aren't built with ThreadSanitizer, which can't see their locks and would
+# report races they order.
+
+# PyMem_SetAllocator swaps an allocator while other threads allocate
+# through it, without stopping them: CPython's tracemalloc does, and so does
+# heap sampling (src/_nsolid/py/heapsample.cc). A thread can read the new
+# function with the old context, or the reverse; heap sampling keeps the
+# context, so either pair works. tracemalloc's start writes the allocators
+# its hooks call (PyMem_GetAllocator), then installs the hooks, with
+# nothing that orders the two for other threads.
+race:set_allocator_unlocked
+race:get_allocator_unlocked

@@ -9,7 +9,7 @@ import os
 import subprocess
 import textwrap
 
-from conftest import PYTHON
+from conftest import PYTHON, SLOW
 from google.protobuf import struct_pb2
 
 # The app tells when the window opens by the object allocator changing. It
@@ -122,7 +122,7 @@ def test_heap_sampling_estimates_what_lives_by_the_stack_that_made_it(console, a
     messages = heap_sampling(
         console,
         a,
-        duration=4000,
+        duration=4000 * SLOW,
         metadata=meta,
         heap_sampling={"sample_interval": 8192, "stack_depth": 32},
     )
@@ -134,7 +134,7 @@ def test_heap_sampling_estimates_what_lives_by_the_stack_that_made_it(console, a
     assert first.common.command == "heap_sampling"
     assert first.thread_id == 0
     assert dict(first.metadata) == {"reason": "conformance"}
-    assert 3500 <= last.end_ts - last.start_ts <= 15000
+    assert 3500 * SLOW <= last.end_ts - last.start_ts <= 15000 * SLOW
     assert last.duration == int(last.end_ts - last.start_ts)
     doc = json.loads(b"".join(m.data for m in messages))
     assert set(doc) == {"head", "samples"}

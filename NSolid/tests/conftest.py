@@ -50,7 +50,7 @@ class Agent:
         return self._session
 
     def finish(self, timeout: float = 15, stdin: str = "") -> tuple[int, str, str]:
-        out, err = self.proc.communicate(stdin, timeout=timeout)
+        out, err = self.proc.communicate(stdin, timeout=timeout * MockConsole.slow)
         return self.proc.returncode, out, err
 
     def kill(self) -> None:
@@ -65,13 +65,26 @@ class Agent:
 PYTHON = os.environ.get("NSOLID_TEST_PYTHON") or sys.executable
 
 
-@pytest.fixture(scope="session")
-def runtime() -> dict:
-    """What the interpreter under test says about itself."""
+def _describe() -> dict:
     code = ("import json, sys, sysconfig; print(json.dumps({'executable': sys.executable, "
             "'version': list(sys.version_info[:3]), "
-            "'free_threaded': bool(sysconfig.get_config_var('Py_GIL_DISABLED'))}))")
+            "'free_threaded': bool(sysconfig.get_config_var('Py_GIL_DISABLED')), "
+            "'tsan': '--with-thread-sanitizer' in (sysconfig.get_config_var('CONFIG_ARGS') or '')"
+            "}))")
     return json.loads(subprocess.check_output([PYTHON, "-I", "-c", code], text=True))
+
+
+# What the interpreter under test says about itself.
+TARGET = _describe()
+# ThreadSanitizer runs Python several times slower: the mock Console's waits
+# and the windows tests ask for stretch by this much.
+SLOW = 5 if TARGET["tsan"] else 1
+MockConsole.slow = SLOW
+
+
+@pytest.fixture(scope="session")
+def runtime() -> dict:
+    return TARGET
 
 # Waits until the test writes a line, then exits: the agent stays up meanwhile.
 WAIT = "import sys; sys.stdin.readline()"

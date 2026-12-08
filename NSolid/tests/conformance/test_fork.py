@@ -3,6 +3,8 @@ what N|Solid's cluster workers get: each process is its own agent."""
 
 import json
 
+from conftest import TARGET
+
 FORK = """
     import json, os, sys, warnings
     import nsolid
@@ -43,7 +45,9 @@ def test_fork(console, agent):
     parent, child = seen["parent"], seen["child"]
 
     # No agent thread, nor gRPC's, runs across fork(): Python saw one thread.
-    assert not [w for w in parent["warnings"] if "multi-threaded" in w], parent["warnings"]
+    # ThreadSanitizer runs a thread of its own, which Python counts too.
+    if not TARGET["tsan"]:
+        assert not [w for w in parent["warnings"] if "multi-threaded" in w], parent["warnings"]
     assert parent["id"] == parent["before"] == first.agent_id
     assert child["id"] != parent["id"] and len(child["id"]) == 40
 

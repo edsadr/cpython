@@ -477,5 +477,21 @@ no grpcio, set `NSOLID_TEST_PYTHON` to it (`NSOLID.md` at the fork's root).
 The fork's `nsolid.yml` does that on every push: the suite on NodeSource's
 debug build, beside the tests of the build's own changes.
 
+`tools/suite-against.sh PYTHON BUILD_DIR` does it for any interpreter: it
+builds the agent against it with the system's gRPC, then runs the suite in
+it. The fork's `nsolid-nightly.yml` runs it every night against CPython's
+main branch, against the latest release of each Python the agent supports,
+and on two sanitizer builds of the fork's CPython, with the agent built
+with the same sanitizer (`-DNSOLID_SANITIZER=thread` or `address`):
+free-threaded with ThreadSanitizer, and with AddressSanitizer. A sanitizer
+report from any process fails the job. `tools/tsan-suppressions.txt` lists
+what ThreadSanitizer leaves out, and why. The system's protobuf isn't built
+with ThreadSanitizer, and its headers lay classes out differently under it,
+so the agent is built with `__SANITIZE_THREAD__` hidden (GCC only). Under
+ThreadSanitizer the suite's waits are five times as long, and `test_fork`
+doesn't check Python's multi-threaded fork warning, as ThreadSanitizer's own
+thread sets it off. GitHub runs a schedule from a repository's default
+branch only: until the workflow is there, it runs when a push changes it.
+
 `python -m mock_console` (from `tests/`) runs the mock Console on its own
 and prints its address, for pointing an agent at it by hand.
