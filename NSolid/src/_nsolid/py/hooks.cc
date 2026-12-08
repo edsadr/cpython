@@ -2,6 +2,8 @@
 
 #include <dlfcn.h>
 
+#include <atomic>
+
 namespace nsolid::py {
 
 namespace {
@@ -54,7 +56,8 @@ const Fns& Functions() {
 }
 
 Callbacks installed;
-bool gil_on = false;
+// Set by the thread that starts and stops the agent, read by the agent's.
+std::atomic<bool> gil_on{false};
 
 }  // namespace
 
@@ -95,12 +98,12 @@ bool EnableGilStats(bool on) {
   if (Functions().set_gil_stats_enabled == nullptr || Functions().get_gil_stats == nullptr)
     return false;
   Functions().set_gil_stats_enabled(on ? 1 : 0);
-  gil_on = on;
+  gil_on.store(on, std::memory_order_relaxed);
   return true;
 }
 
 void ReadGil(GilSample* out) {
-  if (!gil_on || Functions().get_gil_stats == nullptr) return;
+  if (!gil_on.load(std::memory_order_relaxed) || Functions().get_gil_stats == nullptr) return;
   GilStats s{};
   Functions().get_gil_stats(&s);
   out->present = true;
