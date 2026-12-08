@@ -243,6 +243,7 @@ follow N|Solid's.
 | `NSOLID_CONT_CPU_PROFILE_INTERVAL` | `contCpuProfileInterval` | `30000` | Milliseconds between continuous profile exports, at least 1000. |
 | `NSOLID_PAUSE_METRICS` | `pauseMetrics` | `false` | Collect metrics without sending them. |
 | `NSOLID_SOURCE_CODE_ENABLED` | `sourceCodeEnabled` | `true` | Let the Console read loaded modules' source. |
+| `NSOLID_ASSETS_ENABLED` | `assetsEnabled` | `true` | Take CPU profiles, heap profiles, heap sampling and heap censuses when the Console asks. Off, each answers with a 500, as N\|Solid's agent does. |
 | `NSOLID_DEBUG` | | | The agent's own debug lines, on stderr. |
 
 `python -E` and `python -I` ignore the environment, so the agent doesn't

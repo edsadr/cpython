@@ -1118,14 +1118,35 @@ void Agent::OnCommand(const void* raw) {
   // Other commands are ignored, as N|Solid's agent ignores what it doesn't know.
 }
 
+// A request's metadata, serialized for the Asset that answers it.
+static std::string Metadata(const ga::ProfileArgs& args) {
+  std::string metadata;
+  if (!args.metadata().SerializeToString(&metadata)) metadata.clear();
+  return metadata;
+}
+
+// As N|Solid: with assetsEnabled off, the agent takes no profile, heap
+// profile, heap sampling, heap census or snapshot.
+// Its message, with N|Solid's own code for the error, and the request's
+// metadata, are N|Solid's.
+bool Agent::RefuseAssets(const std::string& rid, const std::string& cmd, uint64_t thread_id,
+                         const std::string& metadata) {
+  if (config().assets_enabled) return false;
+  SendAssetError(rid, cmd, thread_id, 500, "Assets collection disabled(1008)", metadata);
+  return true;
+}
+
 // One Asset carrying the error, as N|Solid replies.
 void Agent::SendAssetError(const std::string& rid, const std::string& cmd, uint64_t thread_id,
-                           int code, const std::string& message) {
+                           int code, const std::string& message, const std::string& metadata) {
   ga::Asset asset;
   Common(asset.mutable_common(), rid, cmd);
   asset.mutable_common()->mutable_error()->set_code(code);
   asset.mutable_common()->mutable_error()->set_message(message);
   asset.set_thread_id(thread_id);
+  if (!metadata.empty() && !asset.mutable_metadata()->ParseFromString(metadata)) {
+    asset.clear_metadata();
+  }
   asset.set_complete(true);
   auto* call = new StreamCall<ga::Asset>(this);
   Track(call);
@@ -1137,6 +1158,7 @@ void Agent::SendAssetError(const std::string& rid, const std::string& cmd, uint6
 void Agent::StartProfile(const std::string& rid, const void* args_ptr) {
   const auto& args = *static_cast<const ga::ProfileArgs*>(args_ptr);
   const uint64_t thread_id = args.thread_id();
+  if (RefuseAssets(rid, "profile", thread_id, Metadata(args))) return;
   if (profiler_) return SendAssetError(rid, "profile", thread_id, 409, "a CPU profile is running");
   // As N|Solid refuses one while its continuous profiler runs.
   if (continuous_) {
@@ -1252,6 +1274,7 @@ void Agent::StartHeapCensus(const std::string& rid, const void* args_ptr) {
   const auto& args = *static_cast<const ga::ProfileArgs*>(args_ptr);
   const std::string cmd = "heap_census";
   const uint64_t thread_id = args.thread_id();
+  if (RefuseAssets(rid, cmd, thread_id, Metadata(args))) return;
   // Python's threads share one heap: thread 0 stands for it.
   if (thread_id != 0) {
     return SendAssetError(rid, cmd, thread_id, 400,
@@ -1293,6 +1316,7 @@ void Agent::StartHeapWindow(const std::string& rid, const void* args_ptr,
   const auto& args = *static_cast<const ga::ProfileArgs*>(args_ptr);
   const uint64_t thread_id = args.thread_id();
   const std::string what = cmd == "heap_profile" ? "a heap profile" : "heap sampling";
+  if (RefuseAssets(rid, cmd, thread_id, Metadata(args))) return;
   if (thread_id != 0) {
     return SendAssetError(rid, cmd, thread_id, 400,
                           what + " covers the whole process: ask for thread 0");

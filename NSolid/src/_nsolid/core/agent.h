@@ -202,6 +202,9 @@ class Agent {
   void SendProfile(const std::map<uint64_t, std::string>& thread_names);
   // A heap census: taken on T2, sent from T1.
   void StartHeapCensus(const std::string& request_id, const void* args);  // a grpcagent::ProfileArgs
+  // Sends the error and returns true while assetsEnabled is off.
+  bool RefuseAssets(const std::string& request_id, const std::string& cmd, uint64_t thread_id,
+                    const std::string& metadata);
   // A heap profile or heap sampling: started on T2, stopped there once the
   // window ends, sent from T1.
   void StartHeapWindow(const std::string& request_id, const void* args,  // a grpcagent::ProfileArgs
@@ -221,7 +224,8 @@ class Agent {
   void UpdateContinuous();
   void SendContinuous(std::shared_ptr<ProfilesRequest> request, size_t samples);
   void SendAssetError(const std::string& request_id, const std::string& command,
-                      uint64_t thread_id, int code, const std::string& message);
+                      uint64_t thread_id, int code, const std::string& message,
+                      const std::string& metadata = "");
 
   // Long GIL holds: T1 reads the GIL every tick, without it.
   void ScheduleGilWatch();
