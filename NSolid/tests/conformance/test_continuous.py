@@ -151,7 +151,10 @@ def test_threads_on_a_cpu_are_profiled(console, agent, runtime, tmp_path):
     assert any(f[0][:2] == ("busy_main", str(script)) for f in main), main[:3]
     lines = {line_of("    while time.monotonic() < until:"), line_of("        x += 1")}
     assert any(f[0][2] in lines for f in main if f[0][0] == "busy_main")
-    assert main[0][-1][0] == "<module>"
+    # Leaf first, down to the code -c ran. (A sample taken while the
+    # interpreter still imports site at startup ends at _find_and_load, which
+    # C calls: under ThreadSanitizer the first second can hold one.)
+    assert all(f[-1][0] == "<module>" for f in main if f[0][0] == "busy_main")
     spun = by_thread.get(str(spinner), [])
     assert sum(1 for f in spun if f and f[0][0] == "spin") >= 5, len(spun)
     # Waiting isn't CPU time.
