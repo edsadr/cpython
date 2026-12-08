@@ -13,3 +13,10 @@
 # nothing that orders the two for other threads.
 race:set_allocator_unlocked
 race:get_allocator_unlocked
+
+# CPython's dict.__sizeof__ reads the refcount of a dict's keys without an
+# atomic load, to count keys only one dict uses, while another thread can
+# take a reference to the same keys: a class's instances share them. It
+# races with sys.getsizeof() as it does with the heap census's sizes, and
+# only the size can come out wrong.
+race:_PyDict_SizeOf_LockHeld

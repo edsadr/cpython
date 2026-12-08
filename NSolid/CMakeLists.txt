@@ -129,12 +129,14 @@ endif()
 # two counters): seeing __SANITIZE_THREAD__, the agent's code would disagree
 # with the libraries about them and corrupt maps. GCC lets the macro be
 # hidden while the code is still instrumented; clang's __has_feature can't be.
+# CPython's headers still have to know, for their inline code's atomic reads
+# (an object's owning thread, in Py_DECREF): _Py_THREAD_SANITIZER tells them.
 set(NSOLID_SANITIZER "" CACHE STRING "Build the agent with a sanitizer: thread or address")
 if(NSOLID_SANITIZER)
   foreach(t IN ITEMS _nsolid nsolid_core nsolid_proto)
     target_compile_options(${t} PRIVATE -fsanitize=${NSOLID_SANITIZER} -fno-omit-frame-pointer)
     if(NSOLID_SANITIZER STREQUAL "thread")
-      target_compile_options(${t} PRIVATE -U__SANITIZE_THREAD__)
+      target_compile_options(${t} PRIVATE -U__SANITIZE_THREAD__ -D_Py_THREAD_SANITIZER)
     endif()
   endforeach()
   target_link_options(_nsolid PRIVATE -fsanitize=${NSOLID_SANITIZER})

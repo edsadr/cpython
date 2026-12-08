@@ -487,7 +487,8 @@ free-threaded with ThreadSanitizer, and with AddressSanitizer. A sanitizer
 report from any process fails the job. `tools/tsan-suppressions.txt` lists
 what ThreadSanitizer leaves out, and why. The system's protobuf isn't built
 with ThreadSanitizer, and its headers lay classes out differently under it,
-so the agent is built with `__SANITIZE_THREAD__` hidden (GCC only). Under
+so the agent is built with `__SANITIZE_THREAD__` hidden (GCC only) and
+`_Py_THREAD_SANITIZER` set, which CPython's headers read instead. Under
 ThreadSanitizer the suite's waits are five times as long, and `test_fork`
 doesn't check Python's multi-threaded fork warning, as ThreadSanitizer's own
 thread sets it off. GitHub runs a schedule from a repository's default
