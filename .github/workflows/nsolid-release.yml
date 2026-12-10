@@ -1,0 +1,121 @@
+name: N|Solid release
+
+# NodeSource's CPython with N|Solid's agent built in (Tools/nsolid/), built
+# as a release is, for Linux x86_64 with glibc: profile-guided and link-time
+# optimization, a shared libpython. Every CI gate (nsolid.yml) passes first.
+# The result is this run's artifact, a tarball of the installed interpreter
+# and its checksum. Nothing is published: no release, no image.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'python/**'
+    paths:
+      - '.github/workflows/nsolid-release.yml'
+      - 'Tools/nsolid/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  # Not nsolid.yml's group: it runs inside this workflow, and the same group
+  # would cancel it.
+  group: nsolid-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_COLOR: 1
+  PREFIX: /opt/nodesource/python3.15
+  # nsolid.yml's NSOLID_TESTS, on the release build.
+  NSOLID_TESTS: >-
+    test_nsolid test_embed test_capi test_cmd_line test_external_inspection
+    test_profiling
+    test_faulthandler test_threading test_atexit test_os test_gc test_asyncio
+    test_site test_monitoring test_sys
+
+jobs:
+  gates:
+    name: Gates
+    uses: ./.github/workflows/nsolid.yml
+
+  linux-x86_64-glibc:
+    name: Linux x86_64 (glibc)
+    needs: gates
+    # The oldest Ubuntu GitHub runs: the interpreter needs glibc 2.35 or later.
+    runs-on: ubuntu-22.04
+    # gRPC from source, then a build with PGO and LTO.
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo ./.github/workflows/posix-deps-apt.sh
+          sudo apt-get install -yq --no-install-recommends ninja-build patchelf
+          # The agent needs CMake 3.28 or later; Ubuntu 22.04's is 3.22.
+          pipx install 'cmake~=3.31.0'
+          pipx environment --value PIPX_BIN_DIR >> "$GITHUB_PATH"
+      - name: Build the interpreter
+        run: |
+          ./configure --prefix="$PREFIX" --enable-optimizations --with-lto --enable-shared
+          make -j"$(nproc)"
+      # gRPC, protobuf and abseil from source, at N|Solid's versions: no
+      # cache for a release. ./python needs the build's libpython.
+      - name: Build the agent into it
+        run: |
+          LD_LIBRARY_PATH="$PWD" ./python Tools/nsolid/build.py --deps "$RUNNER_TEMP/nsolid-deps"
+          make -j"$(nproc)"
+      - name: Test
+        run: make test TESTOPTS="$NSOLID_TESTS"
+      - name: Install
+        run: |
+          make install DESTDIR="$RUNNER_TEMP/stage"
+          # Relocatable: the interpreter finds libpython beside it.
+          patchelf --set-rpath '$ORIGIN/../lib' "$RUNNER_TEMP/stage$PREFIX/bin/python3.15"
+      - name: Check what links libstdc++
+        run: |
+          root="$RUNNER_TEMP/stage$PREFIX"
+          # Only the agent's module: not python, not libpython.
+          for f in "$root/bin/python3.15" "$root"/lib/libpython3.15.so.*; do
+            if ldd "$f" | grep libstdc++; then
+              echo "::error::$f links libstdc++"
+              exit 1
+            fi
+          done
+          ldd "$root"/lib/python3.15/lib-dynload/_nsolid.*.so | grep libstdc++
+          "$root/bin/python3.15" -c 'import _nsolid, nsolid; print(nsolid.__version__)'
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      # The agent's conformance suite, from another Python with grpcio for
+      # the mock Console, against the installed interpreter: the interpreter
+      # starts the agent from its standard library.
+      - name: The agent's tests on the installed interpreter
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install pytest grpcio grpcio-tools protobuf
+          "$RUNNER_TEMP/tools/bin/pip" install --target "$RUNNER_TEMP/otel" opentelemetry-sdk
+          export NSOLID_TEST_PYTHON="$RUNNER_TEMP/stage$PREFIX/bin/python3.15"
+          PYTHONPATH="$RUNNER_TEMP/otel" \
+            "$RUNNER_TEMP/tools/bin/python" -m pytest -q -p no:cacheprovider NSolid/tests
+      - name: Pack
+        id: pack
+        run: |
+          py="$RUNNER_TEMP/stage$PREFIX/bin/python3.15"
+          version=$("$py" -c 'import platform; print(platform.python_version())')
+          agent=$("$py" -c 'import _nsolid; print(_nsolid.__version__)')
+          name="nodesource-cpython-$version-nsolid-$agent-linux-x86_64-gnu"
+          tar -C "$RUNNER_TEMP/stage$(dirname "$PREFIX")" \
+            --transform "s|^$(basename "$PREFIX")|$name|" \
+            -cJf "$name.tar.xz" "$(basename "$PREFIX")"
+          sha256sum "$name.tar.xz" > "$name.tar.xz.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: |
+            ${{ steps.pack.outputs.name }}.tar.xz
+            ${{ steps.pack.outputs.name }}.tar.xz.sha256
+          if-no-files-found: error

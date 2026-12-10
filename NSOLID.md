@@ -27,6 +27,9 @@ are.
   runs the agent's conformance suite on it, installed. It checks that the
   public ABI still matches `Doc/data/python3.15.abi` and that generated files
   are up to date.
+- `.github/workflows/nsolid-release.yml`: a release candidate with the agent
+  built in, for Linux x86_64 with glibc, kept as the run's artifact
+  (`Tools/nsolid/README.md`, "Releases").
 - `.github/workflows/nsolid-wheels.yml`: the agent's wheels for upstream
   CPython 3.12 to 3.15, their tests, the agent's cost measured with
   pyperformance, and an image for the N|Solid Console's end-to-end suite

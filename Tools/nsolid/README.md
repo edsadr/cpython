@@ -72,3 +72,17 @@ with the suite's dependencies (`NSolid/README.md`):
 ```sh
 NSOLID_TEST_PYTHON=$PWD/python python3 -m pytest NSolid/tests
 ```
+
+## Releases
+
+`.github/workflows/nsolid-release.yml` builds a release candidate for Linux
+x86_64 with glibc, on request (or when it or this directory changes): CI's
+gates first (`nsolid.yml`), then the interpreter with
+`--enable-optimizations --with-lto --enable-shared`, gRPC and the agent
+from source, `NSOLID_TESTS`, `make install` into a staging directory, a
+check that only `_nsolid` links libstdc++, and the agent's suite on the
+installed interpreter. The candidate is the run's artifact:
+`nodesource-cpython-<version>-nsolid-<agent version>-linux-x86_64-gnu.tar.xz`
+and its SHA-256, the interpreter installed in `/opt/nodesource/python3.15`.
+It runs from any directory (`bin/python3.15` finds `lib/` beside it) on
+glibc 2.35 or later. Nothing is published.
