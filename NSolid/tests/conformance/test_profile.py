@@ -212,7 +212,10 @@ def test_garbage_collector(console, agent, tmp_path):
     assert gc and sum(n["hitCount"] for n in gc) > 0
     tree = paths(p)
     # Collections start where objects are made, or in gc.collect().
-    assert all(tree[n["id"]][-2] in ("collect", "Cycle.__init__") for n in gc)
+    # Where any other collection started: the end of its path, and its hits.
+    elsewhere = [(tree[n["id"]][-4:], n["hitCount"]) for n in gc
+                 if tree[n["id"]][-2] not in ("collect", "Cycle.__init__")]
+    assert not elsewhere, elsewhere
 
 
 def test_one_at_a_time(console, agent, tmp_path):

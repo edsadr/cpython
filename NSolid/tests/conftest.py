@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import subprocess
 import sys
 import textwrap
@@ -34,9 +35,10 @@ class Agent:
             run = str(Path(__file__).resolve().parents[1] / "python" / "nsolid" / "_run")
             full_env["PYTHONPATH"] = os.pathsep.join(
                 filter(None, [run, extra, full_env.get("PYTHONPATH")]))
+        # A process group of its own: what it forks goes with it.
         self.proc = subprocess.Popen(
             argv, env=full_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, cwd=cwd,
+            stderr=subprocess.PIPE, text=True, cwd=cwd, process_group=0,
         )
         self._session = None
 
@@ -50,13 +52,57 @@ class Agent:
         return self._session
 
     def finish(self, timeout: float = 15, stdin: str = "") -> tuple[int, str, str]:
-        out, err = self.proc.communicate(stdin, timeout=timeout * MockConsole.slow)
+        timeout *= MockConsole.slow
+        try:
+            out, err = self.proc.communicate(stdin, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # The process, or one it forked, still holds the pipes.
+            raise AssertionError(f"not done in {timeout} s; still running: "
+                                 f"{running_in_group(self.proc.pid)}") from None
         return self.proc.returncode, out, err
 
     def kill(self) -> None:
-        if self.proc.poll() is None:
-            self.proc.kill()
-            self.proc.communicate()
+        """Kills the process and what it forked: a process left over keeps
+        the pipes open, and reading them to the end would never end."""
+        # Until it is reaped, the group's id can't be anyone else's.
+        if self.proc.returncode is None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            self.proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass  # held by a process that left the group
+
+
+def running_in_group(pgid: int) -> list[str]:
+    """The processes in a process group, each with its threads' names and
+    what they wait in, from /proc: what a test that hangs waits for."""
+    out = []
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return out
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                stat = f.read()
+            # "pid (comm) state ppid pgrp ...": comm may hold anything.
+            state, ppid, pgrp = stat[stat.rindex(")") + 2:].split()[:3]
+            if int(pgrp) != pgid:
+                continue
+            threads = []
+            for tid in sorted(os.listdir(f"/proc/{pid}/task"), key=int):
+                with open(f"/proc/{pid}/task/{tid}/comm") as f:
+                    name = f.read().strip()
+                with open(f"/proc/{pid}/task/{tid}/wchan") as f:
+                    wchan = f.read().strip()
+                threads.append(f"{name} in {wchan or '?'}")
+            out.append(f"{pid} (parent {ppid}, {state}): {'; '.join(threads)}")
+        except (OSError, ValueError):
+            continue
+    return out
 
 
 # The interpreter the processes under test run: pytest's own, unless
