@@ -979,6 +979,12 @@ PyObject* InterpreterStart(PyObject*, PyObject*) {
   return r;
 }
 
+// A METH_FASTCALL function, as the PyCFunction a PyMethodDef holds: through
+// void (*)(), or GCC's -Wcast-function-type warns.
+PyCFunction Fastcall(PyObject* (*f)(PyObject*, PyObject* const*, Py_ssize_t)) {
+  return reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(f));
+}
+
 PyMethodDef methods[] = {
     {"start", Start, METH_VARARGS,
      "start(config, runtime, provider) -> agent id\n\nStarts the agent once; later calls "
@@ -1011,25 +1017,25 @@ PyMethodDef methods[] = {
      "Starts a new agent with a new id; returns it."},
     {"_heap_census", nsolid::py::HeapCensus, METH_NOARGS,
      "Live objects by type: (rows, tracked, untracked), rows of (type, count, size)."},
-    {"_heap_snapshot", reinterpret_cast<PyCFunction>(nsolid::py::HeapSnapshotBytes),
-     METH_FASTCALL, "The heap snapshot (redacted, namer) as .heapsnapshot JSON bytes."},
-    {"_heap_sampling_start", reinterpret_cast<PyCFunction>(nsolid::py::HeapSamplingStart),
-     METH_FASTCALL, "Starts heap sampling (interval, depth): None, or why it can't."},
+    {"_heap_snapshot", Fastcall(nsolid::py::HeapSnapshotBytes), METH_FASTCALL,
+     "The heap snapshot (redacted, namer) as .heapsnapshot JSON bytes."},
+    {"_heap_sampling_start", Fastcall(nsolid::py::HeapSamplingStart), METH_FASTCALL,
+     "Starts heap sampling (interval, depth): None, or why it can't."},
     {"_heap_sampling_stop", nsolid::py::HeapSamplingStop, METH_NOARGS,
      "Stops heap sampling: (nodes, samples, replaced)."},
     {"_heap_sampling_abort", nsolid::py::HeapSamplingAbort, METH_NOARGS,
      "Stops heap sampling, if it runs, for nothing."},
     {"_sample_stacks", SampleStacks, METH_NOARGS,
      "Every thread's stack as the CPU profiler reads it, for tests."},
-    {"_loop_codes", reinterpret_cast<PyCFunction>(nsolid::py::LoopCodes), METH_FASTCALL,
+    {"_loop_codes", Fastcall(nsolid::py::LoopCodes), METH_FASTCALL,
      "_loop_codes(run, selects, main_ident): what nsolid._loops times."},
     {"_loop_enable", nsolid::py::LoopEnable, METH_O,
      "Switches asyncio's timing on or off, with the events."},
-    {"_loop_start", reinterpret_cast<PyCFunction>(nsolid::py::LoopStart), METH_FASTCALL,
+    {"_loop_start", Fastcall(nsolid::py::LoopStart), METH_FASTCALL,
      "sys.monitoring's PY_START callback for asyncio."},
-    {"_loop_return", reinterpret_cast<PyCFunction>(nsolid::py::LoopReturn), METH_FASTCALL,
+    {"_loop_return", Fastcall(nsolid::py::LoopReturn), METH_FASTCALL,
      "sys.monitoring's PY_RETURN callback for asyncio."},
-    {"_loop_unwind", reinterpret_cast<PyCFunction>(nsolid::py::LoopUnwind), METH_FASTCALL,
+    {"_loop_unwind", Fastcall(nsolid::py::LoopUnwind), METH_FASTCALL,
      "sys.monitoring's PY_UNWIND callback for asyncio."},
     {nullptr, nullptr, 0, nullptr},
 };
