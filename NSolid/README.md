@@ -524,5 +524,9 @@ doesn't check Python's multi-threaded fork warning, as ThreadSanitizer's own
 thread sets it off. GitHub runs a schedule from a repository's default
 branch only: until the workflow is there, it runs when a push changes it.
 
+A test still running after five minutes prints every thread's stack
+(`faulthandler_timeout` in `pyproject.toml`), and `wheel_check.py` stops the
+suite after 20 minutes, so a hang fails with where it hung.
+
 `python -m mock_console` (from `tests/`) runs the mock Console on its own
 and prints its address, for pointing an agent at it by hand.
