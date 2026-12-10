@@ -72,8 +72,10 @@ jobs:
       # (Tools/nsolid/build.py), with the system's gRPC: the release's links
       # its own (nsolid-release.yml). Its hooks give the agent the exit code,
       # finalization and the GIL's numbers. The interpreter's test of the
-      # bundled agent, then the agent's conformance suite on the installed
-      # interpreter, which starts the agent from its standard library.
+      # bundled agent, with make test as the release runs it (--fast-ci,
+      # which fails a test that leaves files behind), then the agent's
+      # conformance suite on the installed interpreter, which starts the
+      # agent from its standard library.
       - name: The agent's tests on this build
         if: ${{ !matrix.alpine }}
         run: |
@@ -84,7 +86,7 @@ jobs:
           "$RUNNER_TEMP/tools/bin/pip" install --target "$RUNNER_TEMP/otel" opentelemetry-sdk
           ./python Tools/nsolid/build.py --system-deps
           make -j"$(nproc)"
-          ./python -m test test_nsolid
+          make test TESTOPTS=test_nsolid
           sudo make altinstall ENSUREPIP=no
           export NSOLID_TEST_PYTHON=/usr/local/bin/python3.15
           PYTHONPATH="$RUNNER_TEMP/otel" \
