@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/metrics.h"
 #include "opentelemetry/proto/metrics/v1/metrics.pb.h"
 #include "opentelemetry/proto/resource/v1/resource.pb.h"
 
@@ -48,6 +49,12 @@ class Builder {
     p->set_start_time_unix_nano(start_);
     p->set_time_unix_nano(now_);
     return p;
+  }
+
+  // One of metrics.h's metrics, as its kind declares.
+  m::NumberDataPoint* Add(const MetricInfo& info) {
+    return info.kind == MetricKind::kCounter ? Counter(info.name, info.unit, info.description)
+                                             : Gauge(info.name, info.unit, info.description);
   }
 
   // One cumulative sum with a point per attribute value.
@@ -237,26 +244,16 @@ void BuildMetrics(const MetricsInput& in, m::ResourceMetrics* out) {
   // A free-threaded build runs without the GIL until an extension that
   // doesn't declare it can turns it on, for good.
   if (in.gil != nullptr && in.gil->enabled >= 0) {
-    b.Gauge("cpython.gil.enabled", "1",
-            "Whether the free-threaded build's GIL is on: 1, or 0 while threads run without it.")
-        ->set_as_int(in.gil->enabled);
+    b.Add(kGilEnabled)->set_as_int(in.gil->enabled);
   }
 
   if (in.gil != nullptr && in.gil->present) {
     const GilSample& g = *in.gil;
-    b.Counter("cpython.gil.acquisitions", "{acquisition}",
-              "Times a thread took the main interpreter's GIL.")
-        ->set_as_int(g.acquisitions);
-    b.Counter("cpython.gil.contended_acquisitions", "{acquisition}",
-              "Times a thread took the GIL after waiting for another thread.")
-        ->set_as_int(g.contended);
-    b.Counter("cpython.gil.forced_switches", "{switch}",
-              "Times a thread asked the GIL's holder to drop it.")
-        ->set_as_int(g.forced);
-    b.Counter("cpython.gil.wait_time", "s", "Time threads waited for the GIL.")
-        ->set_as_double(static_cast<double>(g.wait_ns) / 1e9);
-    b.Counter("cpython.gil.hold_time", "s", "Time threads held the GIL.")
-        ->set_as_double(static_cast<double>(g.hold_ns) / 1e9);
+    b.Add(kGilAcquisitions)->set_as_int(g.acquisitions);
+    b.Add(kGilContendedAcquisitions)->set_as_int(g.contended);
+    b.Add(kGilForcedSwitches)->set_as_int(g.forced);
+    b.Add(kGilWaitTime)->set_as_double(static_cast<double>(g.wait_ns) / 1e9);
+    b.Add(kGilHoldTime)->set_as_double(static_cast<double>(g.hold_ns) / 1e9);
   }
 }
 

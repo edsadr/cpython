@@ -1,6 +1,8 @@
 """Mirrors N|Solid's test/agents/test-grpc-metrics.mjs and
 test-grpc-metrics-interval-reconfigure.mjs."""
 
+import pathlib
+import re
 import time
 
 ALLOCATE = """
@@ -97,6 +99,45 @@ def test_pause_metrics(console, agent):
 GIL = {"cpython.gil.acquisitions", "cpython.gil.contended_acquisitions",
        "cpython.gil.forced_switches", "cpython.gil.hold_time", "cpython.gil.wait_time"}
 
+METRICS_H = pathlib.Path(__file__).resolve().parents[2] / "src/_nsolid/core/metrics.h"
+
+
+def declared_metrics():
+    """metrics.h's list, as the N|Solid Console's generator reads it:
+    name -> (kind, unit, value type, description)."""
+    text = METRICS_H.read_text()
+    lines = text[text.index("#define NSOLID_PYTHON_METRICS(V)"):].splitlines()
+    body = []
+    for line in lines:
+        body.append(line.rstrip().removesuffix("\\"))
+        if not line.rstrip().endswith("\\"):
+            break
+    literal = r'"((?:[^"\\]|\\.)*)"'
+    entry = re.compile(r'V\(\s*\w+\s*,\s*' + literal + r'\s*,\s*(\w+)\s*,\s*' + literal
+                       + r'\s*,\s*(\w+)\s*,\s*((?:"(?:[^"\\]|\\.)*"\s*)+)\)')
+    out = {}
+    for name, kind, unit, value, description in entry.findall(" ".join(body[1:])):
+        text = "".join(re.findall(literal, description))
+        assert "\\" not in text, name
+        out[name] = (kind, unit, value, text)
+    return out
+
+
+def check_declared(names):
+    """The metrics.h metrics among names are sent as it declares them."""
+    for name, (kind, unit, value, description) in declared_metrics().items():
+        if name not in names:
+            continue
+        metric = names[name]
+        assert metric.WhichOneof("data") == {"kCounter": "sum", "kGauge": "gauge"}[kind], name
+        assert (metric.unit, metric.description) == (unit, description), name
+        point = getattr(metric, metric.WhichOneof("data")).data_points[0]
+        assert point.WhichOneof("value") == {"kInt": "as_int", "kDouble": "as_double"}[value], name
+
+
+def test_metrics_h_lists_the_gil_metrics():
+    assert set(declared_metrics()) == GIL | {"cpython.gil.enabled"}
+
 
 def test_gil_only_on_nodesource_build(console, agent, runtime):
     a = agent(code="""
@@ -115,6 +156,7 @@ def test_gil_only_on_nodesource_build(console, agent, runtime):
     done = time.monotonic()  # the threads have taken the GIL by now
     event = console.wait_event("OtlpMetrics", lambda e: e.agent_id == s.agent_id and e.at > done)
     _, names, _ = metrics_of(event)
+    check_declared(names)
     # Whether the GIL is on, only where it can be off.
     assert ("cpython.gil.enabled" in names) == runtime["free_threaded"]
     if runtime["free_threaded"]:

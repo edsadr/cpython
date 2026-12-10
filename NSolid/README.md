@@ -40,7 +40,10 @@ license.
   On a free-threaded build, `cpython.gil.enabled`: 0 while threads run
   without the GIL, 1 once an extension that doesn't declare it can run
   without it has turned it on, for good; the GIL's own metrics come only
-  from then on, as there is nothing to count before.
+  from then on, as there is nothing to count before. The GIL's metrics are
+  listed, with their kinds, units and descriptions, in
+  `src/_nsolid/core/metrics.h`, which the N|Solid Console generates its
+  catalog of them from.
   With asyncio, the main thread's loop under N|Solid's names, as thread 0:
   `loopIdleTime` (nanoseconds waiting for I/O, a running total),
   `loopIterations`, and over the last interval `loopIdlePercent` and
