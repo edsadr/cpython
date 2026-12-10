@@ -92,13 +92,18 @@ pip install -C cmake.define.NSOLID_DEPS=system ".[test]"
 pytest
 ```
 
-And on this build, which has no grpcio for the mock Console: build the agent
-for it, then run the tests from another Python (3.12 or later, with the test
-extras) and let them start this one:
+And on this build, which has no grpcio for the mock Console: install it
+(CMake finds an interpreter's headers where it installs them, not in a build
+tree, whose `pyconfig.h` isn't in `Include/`), build the agent for it, then
+run the tests from another Python (3.12 or later, with the test extras) and
+let them start this one:
 
 ```sh
-cmake -S NSolid -B build-agent -DNSOLID_DEPS=system -DPython_EXECUTABLE=$PWD/python
+./configure --with-pydebug --prefix=$PWD/build/prefix
+make -j"$(nproc)" && make altinstall ENSUREPIP=no
+py=$PWD/build/prefix/bin/python3.15
+cmake -S NSolid -B build-agent -DNSOLID_DEPS=system -DPython_EXECUTABLE=$py
 cmake --build build-agent -j
-NSOLID_TEST_PYTHON=$PWD/python NSOLID_TEST_PYTHONPATH=$PWD/build-agent:$PWD/NSolid/python \
+NSOLID_TEST_PYTHON=$py NSOLID_TEST_PYTHONPATH=$PWD/build-agent:$PWD/NSolid/python \
   python3 -m pytest NSolid/tests
 ```
