@@ -34,11 +34,15 @@ HAVE_AGENT = importlib.util.find_spec('_nsolid') is not None
 
 def run(*args, code=REPORT, agent=None, **env_vars):
     """Runs Python without the caller's NSOLID_* variables. With agent,
-    PYTHONPATH points to a directory whose _nsolid.py holds agent."""
+    PYTHONPATH points to a directory whose _nsolid.py holds agent.
+
+    TMPDIR is a directory removed after the run: the agent keeps its
+    crash records in $TMPDIR/nsolid-<uid>, made when it starts."""
     env = {k: v for k, v in os.environ.items()
            if not k.startswith('NSOLID_') and k != 'PYTHONPATH'}
     env.update(env_vars)
     with os_helper.temp_dir() as path:
+        env['TMPDIR'] = path
         if agent is not None:
             with open(os.path.join(path, '_nsolid.py'), 'w') as f:
                 f.write(textwrap.dedent(agent))
