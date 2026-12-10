@@ -221,6 +221,21 @@ _PyNSolid_GilDropped(void)
 
 
 void
+_PyNSolid_AfterForkChild(void)
+{
+    // A new process: its counters start from zero, as its agent starts
+    // with a new id. The forking thread still holds the GIL it took in the
+    // parent: a new epoch keeps that hold from counting.
+    _Py_atomic_store_uint64_relaxed(&gil_acquisitions, 0);
+    _Py_atomic_store_uint64_relaxed(&gil_contended, 0);
+    _Py_atomic_store_uint64_relaxed(&gil_forced, 0);
+    _Py_atomic_store_int64_relaxed(&gil_wait_ns, 0);
+    _Py_atomic_store_int64_relaxed(&gil_hold_ns, 0);
+    _Py_atomic_add_uint64(&gil_epoch, 1);
+}
+
+
+void
 _PyNSolid_SetGilStatsEnabled(int on)
 {
     if (on) {

@@ -57,6 +57,8 @@ are.
   it and held it. Off, they cost one relaxed atomic load each time a thread
   takes or drops the GIL. The counters live in `Python/nsolid_hooks.c`, so
   no interpreter or thread state structure changes.
+- `Modules/posixmodule.c`: in a child after `fork()`, the GIL statistics
+  start again from zero, as the agent starts again there as a new process.
 - `Modules/_testinternalcapi.c` and `Lib/test/test_nsolid.py`: the tests.
 - `Makefile.pre.in`, `PCbuild/pythoncore.vcxproj` and its `.filters`: build
   the hooks.
