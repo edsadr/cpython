@@ -80,8 +80,9 @@ x86_64 with glibc, on request (or when it or this directory changes): CI's
 gates first (`nsolid.yml`), then the interpreter with
 `--enable-optimizations --with-lto --enable-shared`, gRPC and the agent
 from source, `NSOLID_TESTS`, `make install` into a staging directory, a
-check that only `_nsolid` links libstdc++, and the agent's suite on the
-installed interpreter. The candidate is the run's artifact:
+check that only `_nsolid` links libstdc++, the agent's suite on the
+installed interpreter, and stock CPython 3.15's sampling profiler printing
+the stack of a process on it. The candidate is the run's artifact:
 `nodesource-cpython-<version>-nsolid-<agent version>-linux-x86_64-gnu.tar.xz`
 and its SHA-256, the interpreter installed in `/opt/nodesource/python3.15`.
 It runs from any directory (`bin/python3.15` finds `lib/` beside it) on
