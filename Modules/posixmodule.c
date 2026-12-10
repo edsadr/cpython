@@ -24,6 +24,7 @@
 #include "pycore_lock.h"          // PyMutex_LockFast()
 #include "pycore_long.h"          // _PyLong_IsNegative()
 #include "pycore_moduleobject.h"  // _PyModule_GetState()
+#include "pycore_nsolid.h"        // _PyNSolid_AfterForkChild()
 #include "pycore_object.h"        // _PyObject_LookupSpecial()
 #include "pycore_pylifecycle.h"   // _PyOS_URandom()
 #include "pycore_pystate.h"       // _PyInterpreterState_GET()
@@ -811,6 +812,8 @@ PyOS_AfterFork_Child(void)
     if (_PyStatus_EXCEPTION(status)) {
         goto fatal_error;
     }
+
+    _PyNSolid_AfterForkChild();
 
     run_at_forkers(tstate->interp->after_forkers_child, 0);
     return;

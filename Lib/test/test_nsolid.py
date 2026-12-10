@@ -377,6 +377,36 @@ class ForkTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, b'same')
 
+    def test_gil_stats_start_again(self):
+        # A new process: the child counts from zero, the parent goes on.
+        stats = gil_stats(self, '''
+            import os
+            _testinternalcapi.nsolid_set_gil_stats_enabled(True)
+            contend()
+            parent = _testinternalcapi.nsolid_get_gil_stats()
+            r, w = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                child = _testinternalcapi.nsolid_get_gil_stats()
+                os.write(w, json.dumps(child).encode())
+                os._exit(0)
+            os.close(w)
+            child = json.loads(os.read(r, 4096))
+            os.waitpid(pid, 0)
+            after = _testinternalcapi.nsolid_get_gil_stats()
+            print(json.dumps(dict(parent=parent, child=child, after=after)))
+        ''')
+        parent, child, after = stats['parent'], stats['child'], stats['after']
+        self.assertGreater(parent['contended'], 0)
+        # The child is alone: nothing to wait for. Python's own fork
+        # callbacks may take the GIL once or twice before it reads.
+        self.assertEqual(
+            (child['contended'], child['forced'], child['wait_ns']), (0, 0, 0))
+        self.assertLess(child['acquisitions'], 10)
+        self.assertLess(child['hold_ns'], parent['hold_ns'])
+        self.assertGreaterEqual(after['acquisitions'], parent['acquisitions'])
+        self.assertGreaterEqual(after['contended'], parent['contended'])
+
 
 if __name__ == '__main__':
     unittest.main()

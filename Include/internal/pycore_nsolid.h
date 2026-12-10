@@ -86,6 +86,8 @@ extern void _PyNSolid_GilTaken(struct _gil_runtime_state *gil,
                                PyTime_t wait_start, int drop_requested);
 // The current thread is about to drop the GIL it holds.
 extern void _PyNSolid_GilDropped(void);
+// In a child after fork(): GIL statistics start again from zero.
+extern void _PyNSolid_AfterForkChild(void);
 
 
 /* For the agent. */
