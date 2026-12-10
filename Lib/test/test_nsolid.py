@@ -50,6 +50,20 @@ def report(proc):
     return enabled == 'True', dict(zip(MARKS, map(int, marks.split())))
 
 
+def run_with_callbacks(code):
+    """Runs code with _testinternalcapi's callbacks, which print what
+    they're called with."""
+    code = ('import _testinternalcapi\n'
+            '_testinternalcapi.nsolid_set_test_callbacks()\n'
+            + textwrap.dedent(code))
+    return run(code=code)
+
+
+def finalized(proc):
+    return [line for line in proc.stdout.decode().splitlines()
+            if line.startswith('nsolid finalize:')]
+
+
 # The agent that starts, and says so.
 AGENT = '''
     import sys
@@ -101,6 +115,25 @@ class EnableTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertFalse(report(proc)[0])
                 self.assertEqual(proc.stderr, b'')
+
+
+@support.requires_subprocess()
+class InertTests(unittest.TestCase):
+
+    def test_agent_not_imported(self):
+        # Even where an agent could be imported.
+        proc = run(agent=AGENT,
+                   code='import sys; print("_nsolid" in sys.modules)')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), b'False')
+        self.assertEqual(proc.stderr, b'')
+
+    @unittest.skipUnless(os.path.isdir('/proc/self/task'), 'Linux /proc')
+    def test_no_threads(self):
+        # The hooks start no thread of their own: the main thread is alone.
+        proc = run(code='import os; print(len(os.listdir("/proc/self/task")))')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), b'1')
 
 
 @support.requires_subprocess()
@@ -163,20 +196,10 @@ class MarkTests(unittest.TestCase):
 @support.requires_subprocess()
 class CallbackTests(unittest.TestCase):
 
-    def run_with_callbacks(self, code):
-        code = ('import _testinternalcapi\n'
-                '_testinternalcapi.nsolid_set_test_callbacks()\n'
-                + textwrap.dedent(code))
-        return run(code=code)
-
-    def finalized(self, proc):
-        return [line for line in proc.stdout.decode().splitlines()
-                if line.startswith('nsolid finalize:')]
-
     def check_exit_code(self, code, exit_code):
-        proc = self.run_with_callbacks(code)
+        proc = run_with_callbacks(code)
         self.assertEqual(proc.returncode, exit_code, proc.stderr)
-        self.assertEqual(self.finalized(proc), [
+        self.assertEqual(finalized(proc), [
             f'nsolid finalize: has_exit_code=1 exit_code={exit_code}'])
 
     def test_exit_code(self):
@@ -187,13 +210,13 @@ class CallbackTests(unittest.TestCase):
     @unittest.skipIf(sys.platform == 'win32', 'POSIX signals')
     def test_keyboard_interrupt(self):
         # Python ends by SIGINT, so the agent reports what a shell shows.
-        proc = self.run_with_callbacks('raise KeyboardInterrupt')
+        proc = run_with_callbacks('raise KeyboardInterrupt')
         self.assertEqual(proc.returncode, -2, proc.stderr)
-        self.assertEqual(self.finalized(proc), [
+        self.assertEqual(finalized(proc), [
             'nsolid finalize: has_exit_code=1 exit_code=130'])
 
     def test_after_threads_and_atexit(self):
-        proc = self.run_with_callbacks('''
+        proc = run_with_callbacks('''
             import atexit, threading, time
             def work():
                 time.sleep(0.2)
@@ -211,21 +234,21 @@ class CallbackTests(unittest.TestCase):
     def test_once(self):
         # Ending a subinterpreter doesn't finalize the agent.
         import_helper.import_module('_interpreters')
-        proc = self.run_with_callbacks('''
+        proc = run_with_callbacks('''
             import _interpreters
             _interpreters.destroy(_interpreters.create())
         ''')
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(len(self.finalized(proc)), 1)
+        self.assertEqual(len(finalized(proc)), 1)
 
     def test_os_exit(self):
-        proc = self.run_with_callbacks('import os; os._exit(4)')
+        proc = run_with_callbacks('import os; os._exit(4)')
         self.assertEqual(proc.returncode, 4, proc.stderr)
-        self.assertEqual(self.finalized(proc), [])
+        self.assertEqual(finalized(proc), [])
 
     def test_fatal_error(self):
         import_helper.import_module('_testcapi')
-        proc = self.run_with_callbacks('''
+        proc = run_with_callbacks('''
             import _testcapi
             from test.support import SuppressCrashReport
             with SuppressCrashReport():
@@ -238,7 +261,7 @@ class CallbackTests(unittest.TestCase):
         self.assertIn('nsolid fatal error: MESSAGE', stderr)
         self.assertLess(stderr.index('Fatal Python error: '),
                         stderr.index('nsolid fatal error: MESSAGE'))
-        self.assertEqual(self.finalized(proc), [])
+        self.assertEqual(finalized(proc), [])
 
 
 GIL_WORKLOAD = '''
@@ -260,16 +283,22 @@ GIL_WORKLOAD = '''
 '''
 
 
+def gil_stats(test, code):
+    """What code prints after GIL_WORKLOAD, as JSON; skips the test where
+    the GIL is disabled."""
+    proc = run(code=textwrap.dedent(GIL_WORKLOAD) + textwrap.dedent(code))
+    test.assertEqual(proc.returncode, 0, proc.stderr)
+    result = json.loads(proc.stdout)
+    if not result:
+        test.skipTest('the GIL is disabled')
+    return result
+
+
 @support.requires_subprocess()
 class GilStatsTests(unittest.TestCase):
 
     def stats(self, code):
-        proc = run(code=textwrap.dedent(GIL_WORKLOAD) + textwrap.dedent(code))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        result = json.loads(proc.stdout)
-        if not result:
-            self.skipTest('the GIL is disabled')
-        return result
+        return gil_stats(self, code)
 
     def test_disabled_by_default(self):
         stats = self.stats('''
@@ -308,6 +337,45 @@ class GilStatsTests(unittest.TestCase):
             print(json.dumps({'changed': before != after}))
         ''')
         self.assertFalse(stats['changed'])
+
+
+@support.requires_fork()
+@support.requires_subprocess()
+class ForkTests(unittest.TestCase):
+
+    def test_exit_codes(self):
+        # Each process finalizes the agent once, with its own exit code.
+        proc = run_with_callbacks('''
+            import os, sys
+            pid = os.fork()
+            if pid == 0:
+                sys.exit(5)
+            _, status = os.waitpid(pid, 0)
+            code = os.waitstatus_to_exitcode(status)
+            print('child exit code', code, flush=True)
+            sys.exit(2)
+        ''')
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertEqual(proc.stdout.decode().splitlines(), [
+            'nsolid finalize: has_exit_code=1 exit_code=5',
+            'child exit code 5',
+            'nsolid finalize: has_exit_code=1 exit_code=2',
+        ])
+
+    def test_marks_inherited(self):
+        # The child runs the interpreter its parent started.
+        proc = run(code='''if 1:
+            import os, _testinternalcapi
+            before = _testinternalcapi.nsolid_get_marks()
+            pid = os.fork()
+            if pid == 0:
+                same = _testinternalcapi.nsolid_get_marks() == before
+                os.write(1, b'same' if same else b'changed')
+                os._exit(0)
+            os.waitpid(pid, 0)
+        ''')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, b'same')
 
 
 if __name__ == '__main__':
