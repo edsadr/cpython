@@ -79,7 +79,13 @@ add_library(nsolid_core STATIC
   src/_nsolid/core/profile.cc)
 target_include_directories(nsolid_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/_nsolid)
 target_link_libraries(nsolid_core PUBLIC nsolid_proto)
-# scikit-build-core passes the version from pyproject.toml.
+# scikit-build-core passes the version from pyproject.toml; a plain CMake
+# build, such as the one NodeSource's CPython bundles, reads it there.
+if(NOT SKBUILD_PROJECT_VERSION_FULL)
+  file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/pyproject.toml NSOLID_VERSION_LINE REGEX "^version = \"[^\"]+\"$" LIMIT_COUNT 1)
+  string(REGEX REPLACE "^version = \"([^\"]+)\"$" "\\1" SKBUILD_PROJECT_VERSION_FULL
+    "${NSOLID_VERSION_LINE}")
+endif()
 if(NOT SKBUILD_PROJECT_VERSION_FULL)
   set(SKBUILD_PROJECT_VERSION_FULL "0.0.0+dev")
 endif()

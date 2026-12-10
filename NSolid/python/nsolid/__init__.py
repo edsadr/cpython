@@ -88,8 +88,9 @@ def status() -> dict[str, Any] | None:
 
 
 def __getattr__(name: str) -> Any:
-    # The version comes from importlib.metadata, which takes tens of
-    # milliseconds to import: only when asked, never at start.
+    # The version comes from the native module, which starts gRPC, or from
+    # importlib.metadata, which takes tens of milliseconds to import: only
+    # when asked, never at start.
     if name == "__version__":
         from ._version import __version__
 

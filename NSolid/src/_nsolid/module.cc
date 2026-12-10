@@ -1034,7 +1034,12 @@ PyMethodDef methods[] = {
     {nullptr, nullptr, 0, nullptr},
 };
 
+// The version the agent was built as: the wheel's, or the version of the
+// agent a NodeSource CPython build bundles, which has no package metadata.
+int Exec(PyObject* m) { return PyModule_AddStringConstant(m, "__version__", NSOLID_AGENT_VERSION); }
+
 PyModuleDef_Slot slots[] = {
+    {Py_mod_exec, reinterpret_cast<void*>(Exec)},
     // The agent is per process: only the main interpreter may load it.
     {Py_mod_multiple_interpreters, Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED},
 #ifdef Py_GIL_DISABLED
