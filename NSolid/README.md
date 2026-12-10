@@ -395,9 +395,12 @@ crash. After `nsolid.stop()` the handler only passes signals on.
 `nsolid.pth` starts the agent on Python 3.12 to 3.14; on 3.15 and later
 `nsolid.start` does (PEP 829), and the `.pth` file's import line is ignored.
 NodeSource's build starts the agent itself, before `site`, when `_nsolid` is
-importable by then (bundled with the interpreter, or on `PYTHONPATH`). With
-the wheel in site-packages only, it first says it found no `_nsolid` module;
-`site` then starts the agent as on upstream CPython.
+importable by then: built into the interpreter (the fork's
+`Tools/nsolid/README.md`), or on `PYTHONPATH`. Built in, the agent is part
+of the standard library, ahead of site-packages: with the wheel installed
+too, the built-in agent runs, and `nsolid.__version__` says which version
+it is. With the wheel in site-packages only, the build first says it found
+no `_nsolid` module; `site` then starts the agent as on upstream CPython.
 
 Forking servers such as gunicorn and uWSGI fork after the agent started. No
 thread may run across `fork()`, so just before it the agent stops its two

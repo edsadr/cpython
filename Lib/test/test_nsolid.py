@@ -1,5 +1,6 @@
 """Tests for N|Solid's hooks: Include/internal/pycore_nsolid.h."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -27,6 +28,8 @@ REPORT = textwrap.dedent('''
 ''')
 NO_MODULE = (b'N|Solid: -X nsolid or an NSOLID_* environment variable '
              b'enables the agent, but this Python has no _nsolid module')
+# Whether Tools/nsolid/build.py built the agent into this interpreter.
+HAVE_AGENT = importlib.util.find_spec('_nsolid') is not None
 
 
 def run(*args, code=REPORT, agent=None, **env_vars):
@@ -144,6 +147,7 @@ class StartTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(b'agent started, site imported: False', proc.stderr)
 
+    @unittest.skipIf(HAVE_AGENT, 'this build has the agent')
     def test_missing_module(self):
         proc = run('-X', 'nsolid', code='print("ran")')
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -171,6 +175,24 @@ class StdlibTests(unittest.TestCase):
         # Built or not, as other modules a build can leave out.
         self.assertIn('nsolid', sys.stdlib_module_names)
         self.assertIn('_nsolid', sys.stdlib_module_names)
+
+    @unittest.skipUnless(HAVE_AGENT, 'needs Tools/nsolid/build.py')
+    @support.requires_subprocess()
+    def test_bundled_agent(self):
+        # The agent the interpreter starts is the standard library's.
+        proc = run('-X', 'nsolid', code='''if 1:
+            import _nsolid, nsolid, os
+            print(nsolid.agent_id() is not None)
+            stdlib = os.path.dirname(os.__file__)
+            print(os.path.dirname(nsolid.__path__[0]) == stdlib)
+            print(nsolid.__version__ == _nsolid.__version__)
+            print(_nsolid.hooks())
+        ''', NSOLID_GRPC='127.0.0.1:9')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.decode().splitlines(), [
+            'True', 'True', 'True',
+            "{'present': True, 'enabled': True}",
+        ])
 
 
 @support.requires_subprocess()

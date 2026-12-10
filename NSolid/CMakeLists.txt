@@ -159,6 +159,12 @@ else()
     "LINKER:--exclude-libs,ALL")
 endif()
 
+# NodeSource's CPython links its own _nsolid, as a module of the interpreter
+# (Tools/nsolid/build.py there): from these objects, and the libraries that
+# CMake's file API lists for _nsolid.
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nsolid-objects.txt
+  CONTENT "$<JOIN:$<TARGET_OBJECTS:_nsolid>,\n>\n")
+
 install(TARGETS _nsolid LIBRARY DESTINATION .)
 # Zero-code start: exactly one of these runs (python/nsolid.start says why).
 install(FILES python/nsolid.pth python/nsolid.start DESTINATION .)

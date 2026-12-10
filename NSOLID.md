@@ -72,6 +72,11 @@ are.
 - `Lib/nsolid`: a link to `NSolid/python/nsolid`, the agent's package, so
   that it is in the standard library. `nsolid` and `nsolid/_run` are in
   `LIBSUBDIRS` (`Makefile.pre.in`), so `make install` installs it.
+- `Tools/nsolid/`: `build.py` builds the agent and has `make` link it into
+  the interpreter as the shared module `_nsolid`, through
+  `Modules/Setup.local`. Without it, the build has the package but not the
+  module, and says so when the agent is enabled.
+  `Tools/nsolid/README.md` describes it.
 - `Tools/build/generate_stdlib_module_names.py` and
   `Python/stdlib_module_names.h`: `nsolid` and `_nsolid` are in
   `sys.stdlib_module_names`, whether a build has the module or not.
@@ -88,6 +93,14 @@ make test TESTOPTS="test_embed test_capi test_sys"
 
 `NSOLID_TESTS` in `.github/workflows/nsolid.yml` lists the tests CI runs.
 
+With N|Solid's agent built in (`Tools/nsolid/README.md`), here against the
+system's gRPC and protobuf:
+
+```sh
+./python Tools/nsolid/build.py --system-deps
+make -j"$(nproc)"
+```
+
 The agent, against the system's gRPC and protobuf for development (the
 wheels build their own, at N|Solid's versions):
 
@@ -97,18 +110,10 @@ pip install -C cmake.define.NSOLID_DEPS=system ".[test]"
 pytest
 ```
 
-And on this build, which has no grpcio for the mock Console: install it
-(CMake finds an interpreter's headers where it installs them, not in a build
-tree, whose `pyconfig.h` isn't in `Include/`), build the agent for it, then
-run the tests from another Python (3.12 or later, with the test extras) and
-let them start this one:
+And on this build, which has no grpcio for the mock Console: with the agent
+built in, run the tests from another Python (3.12 or later, with the test
+extras) and let them start this one, which starts the agent itself:
 
 ```sh
-./configure --with-pydebug --prefix=$PWD/build/prefix
-make -j"$(nproc)" && make altinstall ENSUREPIP=no
-py=$PWD/build/prefix/bin/python3.15
-cmake -S NSolid -B build-agent -DNSOLID_DEPS=system -DPython_EXECUTABLE=$py
-cmake --build build-agent -j
-NSOLID_TEST_PYTHON=$py NSOLID_TEST_PYTHONPATH=$PWD/build-agent:$PWD/NSolid/python \
-  python3 -m pytest NSolid/tests
+NSOLID_TEST_PYTHON=$PWD/python python3 -m pytest NSolid/tests
 ```
