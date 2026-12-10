@@ -100,6 +100,11 @@ class Agent {
   void Start();
   // Cancels every call and joins T1. Safe to call more than once.
   void Stop();
+  // After Stop(): waits up to timeout_ms for a connection attempt still in
+  // progress to end; whether none is. gRPC keeps an attempt going after its
+  // channel is destroyed, and itself running with it, until the attempt
+  // ends or times out (20 s).
+  bool FinishConnecting(unsigned timeout_ms);
 
   const std::string& id() const { return id_; }
   Config config() const;

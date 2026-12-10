@@ -333,6 +333,17 @@ void Agent::Stop() {
   });
 }
 
+bool Agent::FinishConnecting(unsigned timeout_ms) {
+  if (impl_->channel == nullptr) return true;
+  const auto deadline = std::chrono::system_clock::now() + std::chrono::milliseconds(timeout_ms);
+  grpc_connectivity_state state = impl_->channel->GetState(false);
+  while (state == GRPC_CHANNEL_CONNECTING) {
+    if (!impl_->channel->WaitForStateChange(state, deadline)) return false;
+    state = impl_->channel->GetState(false);
+  }
+  return true;
+}
+
 bool Agent::Post(std::function<void()> fn) {
   std::lock_guard<std::mutex> lock(post_mu_);
   if (closed_) return false;
