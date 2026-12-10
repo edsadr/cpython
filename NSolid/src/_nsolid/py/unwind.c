@@ -271,6 +271,7 @@ int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scr
   uintptr_t f = 0;
   if (CurrentFrame((uintptr_t)tstate, &f) != 0) return -1;
   int n = 0;
+  int c_owned = 1; /* whether the frame last read was an entry frame */
   /* Bounded: a cycle read from memory that changed must not loop. */
   for (int steps = 0; f != 0 && n < max && steps < 4 * max + 64; steps++) {
     union {
@@ -278,7 +279,8 @@ int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scr
       char bytes[sizeof(_PyInterpreterFrame)];
     } h;
     if (Read(f, &h, FRAME_HEADER) != 0) return -1;
-    if (h.frame.owner != OWNED_BY_C) {
+    c_owned = h.frame.owner == OWNED_BY_C;
+    if (!c_owned) {
       raw[n].code = FRAME_CODE(&h.frame);
       raw[n].instr = FRAME_INSTR(&h.frame);
       raw[n].owner = h.frame.owner;
@@ -289,6 +291,12 @@ int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scr
     }
     f = (uintptr_t)h.frame.previous;
   }
+  /* The thread runs on while this reads it: the walk can start from a stale
+   * pointer, step onto a frame popped and reused, or onto a coroutine's frame
+   * that has just yielded and so lost its caller. Every thread's chain ends
+   * at an entry frame (3.15: the thread's base frame), so one that ends
+   * anywhere else was read from memory that changed: this read missed. */
+  if (f == 0 && !c_owned) return -1;
 
   /* The code objects, NSOLID_READ_BATCH to a system call. */
   nsolid_read reads[NSOLID_READ_BATCH];
@@ -310,7 +318,9 @@ int nsolid_unwind_stack(uint64_t tstate, nsolid_pyframe* out, int max, void* scr
   int written = 0;
   for (int i = 0; i < n; i++) {
     const PyCodeObject* co = (const PyCodeObject*)(codes + (size_t)i * CODE_SLOT);
-    if ((uintptr_t)co->ob_base.ob_base.ob_type != (uintptr_t)&PyCode_Type) continue;
+    /* Every frame but an entry frame runs a code object: one that doesn't
+     * was read from memory that changed. */
+    if ((uintptr_t)co->ob_base.ob_base.ob_type != (uintptr_t)&PyCode_Type) return -1;
     Py_ssize_t units = co->ob_base.ob_size;
     intptr_t addrq = -1;
     if (raw[i].start != 0) {
