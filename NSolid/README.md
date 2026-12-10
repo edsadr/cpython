@@ -412,6 +412,14 @@ the same id, and the child starts its own agent, with a new id: to the
 Console, each worker is a process of its own, as each of N|Solid's cluster
 workers is. A child that only `exec`s (`subprocess`) runs neither.
 
+gRPC can't shut down while a connection to the Console is still being made,
+and a child forked with gRPC still running could hang in it. So before a
+fork, the agent lets a connection attempt finish, for up to 2 seconds, then
+waits for gRPC to shut down: milliseconds, usually, and 3 seconds at most.
+If gRPC is still running after that (a Console, or a proxy in front of it,
+that takes the connection and never answers), the agent is off in the
+child, and says so on stderr when Python first calls it or at exit.
+
 That takes Python's fork hooks (`os.register_at_fork`), which `os.fork()`
 runs: gunicorn's and `multiprocessing`'s workers get them. uWSGI forks in C,
 and runs them only with `--py-call-uwsgi-fork-hooks`; it also needs

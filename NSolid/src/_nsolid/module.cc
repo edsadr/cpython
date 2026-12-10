@@ -410,9 +410,14 @@ struct State {
   bool have_exit_error = false;
   // Across a fork: the agent stopped before it, to start again after.
   bool forking = false;
-  // Forked without the hooks: see ChildAfterRawFork().
-  std::atomic<bool> orphaned{false};
+  // Why the agent is off in this process after a fork, said once: see
+  // ChildAfterRawFork() and AfterFork().
+  std::atomic<const char*> orphaned{nullptr};
   bool launching = false;  // Start() is between its check and Launch()
+  // Why gRPC was still running at the last fork(), if it was, and when a
+  // fork() last gave up on a connection attempt: see BeforeFork().
+  const char* grpc_running = nullptr;
+  uint64_t gave_up_ns = 0;
   Config fork_config;
   nsolid::RuntimeInfo fork_runtime;
   std::string fork_id;
@@ -570,9 +575,14 @@ PyObject* Start(PyObject*, PyObject* args) {
 
 // os.register_at_fork's before: no thread of the agent's, and none of
 // gRPC's, may run across fork(), or the child inherits locks nobody will
-// release. So the agent stops, and gRPC shuts down whole.
+// release. So the agent stops, and gRPC shuts down whole. It can't while a
+// connection attempt is in progress: the agent lets one finish, for up to
+// 2 s. If gRPC is still running at fork() (a Console that accepts the
+// connection and never answers), the child leaves it alone: see AfterFork().
 PyObject* BeforeFork(PyObject*, PyObject*) {
+  constexpr uint64_t kMs = 1000000;
   std::unique_ptr<Agent> agent;
+  uint64_t gave_up_ns;
   {
     std::lock_guard<std::mutex> lock(S().mu);
     if (!S().agent) Py_RETURN_NONE;
@@ -581,30 +591,67 @@ PyObject* BeforeFork(PyObject*, PyObject*) {
     S().fork_config = agent->config();
     S().fork_runtime = agent->runtime();
     S().fork_id = agent->id();
+    gave_up_ns = S().gave_up_ns;
   }
   nsolid::py::CloseGate();
   nsolid::py::StopCrashWatcher();
+  const char* running = nullptr;
   Py_BEGIN_ALLOW_THREADS
   S().bridge.StopWorker();
   agent->Stop();
+  // An attempt given up on at an earlier fork() keeps gRPC up until it
+  // times out, 20 s at most: no use waiting for this one until then.
+  const bool hopeless = gave_up_ns != 0 && nsolid::MonotonicNs() - gave_up_ns < 20000 * kMs;
+  const bool connecting = !agent->FinishConnecting(hopeless ? 0 : 2000);
+  if (connecting) nsolid::Debug("still connecting at fork()");
+  if (connecting && !hopeless) gave_up_ns = nsolid::MonotonicNs();
   agent.reset();
   // Our own hold on gRPC, released last and waited for: its timer and
   // executor threads end here. Since 1.8x some are still on their way out
   // when it returns, so the wait goes on until they are gone.
   grpc_shutdown_blocking();
-  static const char* const kGrpcThreads[] = {"event_engine", "grpc_global_tim", "lifeguard",
-                                             "default-executo", "resolver-execut",
-                                             "timer_manager"};
-  if (!nsolid::WaitForThreadsToEnd(kGrpcThreads, std::size(kGrpcThreads), 1000))
-    nsolid::Debug("gRPC threads still running at fork()");
+  // grpc_shutdown is the thread that finishes a shutdown begun on one of
+  // gRPC's own, holding gRPC's init lock as it does.
+  static const char* const kGrpcThreads[] = {"event_engine",    "grpc_global_tim", "lifeguard",
+                                             "default-executo", "resolver-execut", "timer_manager",
+                                             "grpc_shutdown"};
+  // gRPC is down once it is no longer initialized and its threads have
+  // ended, usually within milliseconds; under load, it can take seconds.
+  // A connection attempt left going keeps it up until the attempt times
+  // out: no use waiting then.
+  const uint64_t started = nsolid::MonotonicNs();
+  const uint64_t deadline = started + (connecting || hopeless ? 0 : 3000 * kMs);
+  bool initialized, threads;
+  std::string left;
+  for (;;) {
+    left.clear();
+    threads = !nsolid::WaitForThreadsToEnd(kGrpcThreads, std::size(kGrpcThreads), 0, &left);
+    initialized = grpc_is_initialized() != 0;
+    if ((!initialized && !threads) || nsolid::MonotonicNs() >= deadline) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  if (initialized || threads) {
+    nsolid::Debug("gRPC still running at fork()%s: %s", initialized ? " (still initialized)" : "",
+                  left.c_str());
+    running = connecting ? "it was forked while gRPC was still connecting to the Console"
+                         : "it was forked while gRPC was still shutting down";
+  } else if (nsolid::MonotonicNs() - started > 100 * kMs) {
+    nsolid::Debug("gRPC took %llu ms to shut down at fork()",
+                  static_cast<unsigned long long>((nsolid::MonotonicNs() - started) / kMs));
+  }
   Py_END_ALLOW_THREADS
   // Its window ended with the agent: neither side of the fork gets it.
   S().bridge.AbortHeapWindows();
+  std::lock_guard<std::mutex> lock(S().mu);
+  S().grpc_running = running;
+  S().gave_up_ns = gave_up_ns;
   Py_RETURN_NONE;
 }
 
 // Restarts the agent that BeforeFork() stopped: the parent keeps its id,
-// the child is a new process and takes a new one.
+// the child is a new process and takes a new one. Not in a child forked
+// while gRPC was still running: its gRPC may hold locks for threads that
+// aren't there, and would hang. The agent is off in that child.
 PyObject* AfterFork(bool child) {
   Config config;
   nsolid::RuntimeInfo runtime;
@@ -613,6 +660,10 @@ PyObject* AfterFork(bool child) {
     std::lock_guard<std::mutex> lock(S().mu);
     if (!S().forking) Py_RETURN_NONE;
     S().forking = false;
+    if (child && S().grpc_running != nullptr) {
+      S().orphaned.store(S().grpc_running);
+      Py_RETURN_NONE;
+    }
     config = S().fork_config;
     runtime = S().fork_runtime;
     id = child ? "" : S().fork_id;
@@ -652,17 +703,18 @@ void ChildAfterRawFork() {
   (void)s.agent.release();
   s.bridge.ForgetAfterFork();
   nsolid::py::ForgetCrashWatcherAfterFork();
-  s.orphaned.store(true);
+  s.orphaned.store(
+      "it was forked without Python's fork hooks (under uWSGI, run with "
+      "--py-call-uwsgi-fork-hooks)");
 }
 
 // Says once, when Python first calls in or the process exits, that the
 // agent is off after such a fork. Not from the fork itself: a child that
 // goes on to exec() another program shouldn't print it.
 void WarnIfOrphaned() {
-  if (!S().orphaned.exchange(false)) return;
-  nsolid::Warn("the agent is off in this process (pid %d): it was forked without Python's "
-               "fork hooks (under uWSGI, run with --py-call-uwsgi-fork-hooks)",
-               static_cast<int>(getpid()));
+  const char* why = S().orphaned.exchange(nullptr);
+  if (why == nullptr) return;
+  nsolid::Warn("the agent is off in this process (pid %d): %s", static_cast<int>(getpid()), why);
 }
 
 PyObject* Stop(PyObject*, PyObject*) {

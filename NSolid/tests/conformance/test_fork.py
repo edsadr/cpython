@@ -2,6 +2,7 @@
 what N|Solid's cluster workers get: each process is its own agent."""
 
 import json
+import socket
 
 from conftest import TARGET
 
@@ -86,3 +87,28 @@ def test_fork_before_connected(console, agent):
     assert code == 0, err
     assert out.strip() == "forked"
     assert "N|Solid warning" not in err
+
+
+def test_fork_while_console_silent(agent):
+    """A Console that takes the connection and never answers: gRPC can't shut
+    down while the attempt lasts (up to its 20 s timeout). fork() waits 2 s
+    for it at most; a child forked with gRPC still running would hang in it,
+    so it runs without the agent and says why."""
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # listens, never accepts
+        a = agent(code="""
+            import os, sys, time
+            time.sleep(0.5)  # connecting
+            started = time.monotonic()
+            pid = os.fork()
+            if pid == 0:
+                sys.exit(7)
+            took = time.monotonic() - started
+            print(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), pid, round(took, 1), flush=True)
+        """, NSOLID_GRPC=f"127.0.0.1:{silent.getsockname()[1]}")
+        code, out, err = a.finish(timeout=30)
+    assert code == 0, err
+    status, pid, took = out.split()
+    assert status == "7", err
+    assert float(took) < 10, err
+    off = [line for line in err.splitlines() if "agent is off" in line]
+    assert all(f"(pid {pid}): it was forked while gRPC was still" in line for line in off), err
