@@ -85,6 +85,13 @@ def list_modules_setup_extensions(names: set[str]) -> None:
     names.update(checker.list_module_names(all=True))
 
 
+# N|Solid's agent: the nsolid package is in Lib/, and its native module,
+# _nsolid, is only in a build that has the agent built in. Like the other
+# modules a build can leave out, it is listed whether it was built or not.
+def list_nsolid(names: set[str]) -> None:
+    names.add('_nsolid')
+
+
 # List frozen modules of the PyImport_FrozenModules list (Python/frozen.c).
 # Use the "./Programs/_testembed list_frozen" command.
 def list_frozen(names: set[str]) -> None:
@@ -113,6 +120,7 @@ def list_modules() -> set[str]:
     list_packages(names)
     list_python_modules(names)
     list_frozen(names)
+    list_nsolid(names)
 
     # Remove ignored packages and modules
     for name in list(names):

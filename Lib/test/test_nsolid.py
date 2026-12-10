@@ -165,6 +165,14 @@ class StartTests(unittest.TestCase):
                 self.assertNotIn(NO_MODULE, proc.stderr)
 
 
+class StdlibTests(unittest.TestCase):
+
+    def test_module_names(self):
+        # Built or not, as other modules a build can leave out.
+        self.assertIn('nsolid', sys.stdlib_module_names)
+        self.assertIn('_nsolid', sys.stdlib_module_names)
+
+
 @support.requires_subprocess()
 class MarkTests(unittest.TestCase):
 

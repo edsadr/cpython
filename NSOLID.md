@@ -65,11 +65,16 @@ are.
 - `Tools/c-analyzer/cpython/ignored.tsv`: the hooks' globals, which are
   process-wide and read and written atomically.
 - `NSolid/`: N|Solid's agent for Python, the `_nsolid` extension and the
-  `nsolid` package. CPython's own build doesn't read this directory. It
-  builds on its own into a wheel for upstream CPython 3.12 and later, and
-  the agent finds the hooks above at run time when it runs on this build.
-  Unlike the rest of the fork, it is under the MIT license
-  (`NSolid/LICENSE`). `NSolid/README.md` describes it.
+  `nsolid` package. It builds on its own into a wheel for upstream CPython
+  3.12 and later, and the agent finds the hooks above at run time when it
+  runs on this build. Unlike the rest of the fork, it is under the MIT
+  license (`NSolid/LICENSE`). `NSolid/README.md` describes it.
+- `Lib/nsolid`: a link to `NSolid/python/nsolid`, the agent's package, so
+  that it is in the standard library. `nsolid` and `nsolid/_run` are in
+  `LIBSUBDIRS` (`Makefile.pre.in`), so `make install` installs it.
+- `Tools/build/generate_stdlib_module_names.py` and
+  `Python/stdlib_module_names.h`: `nsolid` and `_nsolid` are in
+  `sys.stdlib_module_names`, whether a build has the module or not.
 
 ## Building and testing
 

@@ -2642,6 +2642,7 @@ LIBSUBDIRS=	asyncio \
 		json \
 		logging \
 		multiprocessing multiprocessing/dummy \
+		nsolid nsolid/_run \
 		pathlib \
 		profile \
 		profiling profiling/sampling profiling/tracing \
