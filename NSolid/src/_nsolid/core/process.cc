@@ -76,10 +76,12 @@ uint64_t CountEntries(const char* dir) {
 uint64_t MonotonicNs() { return ClockNs(CLOCK_MONOTONIC); }
 uint64_t UnixNs() { return ClockNs(CLOCK_REALTIME); }
 
-bool WaitForThreadsToEnd(const char* const* prefixes, size_t count, unsigned timeout_ms) {
+bool WaitForThreadsToEnd(const char* const* prefixes, size_t count, unsigned timeout_ms,
+                         std::string* left) {
 #ifdef __linux__
   const uint64_t deadline = MonotonicNs() + uint64_t{timeout_ms} * 1000000;
   for (;;) {
+    const bool last = MonotonicNs() >= deadline;
     bool found = false;
     if (DIR* d = opendir("/proc/self/task")) {
       while (struct dirent* e = readdir(d)) {
@@ -90,21 +92,28 @@ bool WaitForThreadsToEnd(const char* const* prefixes, size_t count, unsigned tim
         if (f == nullptr) continue;  // it just ended
         size_t n = fread(comm, 1, sizeof comm - 1, f);
         fclose(f);
+        if (n > 0 && comm[n - 1] == '\n') n--;
         comm[n] = '\0';
-        for (size_t i = 0; i < count && !found; i++)
-          found = strncmp(comm, prefixes[i], strlen(prefixes[i])) == 0;
-        if (found) break;
+        bool match = false;
+        for (size_t i = 0; i < count && !match; i++)
+          match = strncmp(comm, prefixes[i], strlen(prefixes[i])) == 0;
+        if (!match) continue;
+        found = true;
+        if (!last || left == nullptr) break;
+        if (!left->empty()) *left += ", ";
+        *left += comm;
       }
       closedir(d);
     }
     if (!found) return true;
-    if (MonotonicNs() >= deadline) return false;
+    if (last) return false;
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
 #else
   (void)prefixes;
   (void)count;
   (void)timeout_ms;
+  (void)left;
   return true;
 #endif
 }

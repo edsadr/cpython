@@ -51,7 +51,9 @@ uint64_t NativeThreadId();
 
 // Waits up to timeout_ms until no thread of the process has a name that
 // starts with one of prefixes (Linux's /proc/self/task/*/comm); whether none
-// is left. Elsewhere it returns true at once.
-bool WaitForThreadsToEnd(const char* const* prefixes, size_t count, unsigned timeout_ms);
+// is left. If some are, left (when given) names them, comma-separated.
+// Elsewhere it returns true at once.
+bool WaitForThreadsToEnd(const char* const* prefixes, size_t count, unsigned timeout_ms,
+                         std::string* left = nullptr);
 
 }  // namespace nsolid
