@@ -79,7 +79,14 @@ static int CurrentFrame(uintptr_t tstate, uintptr_t* frame) {
     *frame = 0;
     return 0;
   }
-  return Read(cframe + offsetof(_PyCFrame, current_frame), frame, sizeof *frame);
+  if (Read(cframe + offsetof(_PyCFrame, current_frame), frame, sizeof *frame) != 0) return -1;
+  /* Only the thread's root cframe is ever without a frame. Starting,
+   * _PyEval_EvalFrameDefault points tstate->cframe at a cframe on its C
+   * stack, then sets that cframe's current_frame: in between it holds
+   * whatever the stack did, often 0 after a collection. Not an empty
+   * stack: this read missed. */
+  if (*frame == 0 && cframe != tstate + offsetof(PyThreadState, root_cframe)) return -1;
+  return 0;
 #endif
 }
 
