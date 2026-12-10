@@ -51,6 +51,10 @@ NSOLID_DEPS_PREFIX = { env = "NSOLID_DEPS_PREFIX", default = "" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# A test still running after five minutes prints every thread's stack, so a
+# hang says which test and where. The slowest take seconds; five times that
+# under ThreadSanitizer.
+faulthandler_timeout = 300
 
 # The agent's own style, not CPython's (the fork's root .ruff.toml).
 [tool.ruff]

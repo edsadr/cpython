@@ -24,6 +24,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TEST_REQUIREMENTS = ["pytest>=8", "grpcio>=1.60", "grpcio-tools>=1.60", "protobuf>=4.25",
                      "opentelemetry-sdk>=1.20"]
+# The suite takes about two minutes: past this, it hangs.
+SUITE_TIMEOUT = 20 * 60
 
 
 def check(ok: bool, what: str) -> None:
@@ -103,9 +105,16 @@ def main() -> None:
               + install.stderr.strip()[-2000:], flush=True)
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith("NSOLID_")}
-    suite = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(HERE)],
-        cwd=str(HERE.parent), env=env)
+    # Unbuffered: the log shows how far the suite got, and a test that hangs
+    # prints its stack (faulthandler_timeout in pyproject.toml) before the
+    # suite is stopped.
+    env["PYTHONUNBUFFERED"] = "1"
+    try:
+        suite = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(HERE)],
+            cwd=str(HERE.parent), env=env, timeout=SUITE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        check(False, f"the conformance suite finishes in {SUITE_TIMEOUT // 60} minutes")
     check(suite.returncode == 0, "the conformance suite against the installed wheel")
 
 

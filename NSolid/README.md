@@ -283,5 +283,9 @@ no grpcio, set `NSOLID_TEST_PYTHON` to it (`NSOLID.md` at the fork's root).
 The fork's `nsolid.yml` does that on every push: the suite on NodeSource's
 debug build, beside the tests of the build's own changes.
 
+A test still running after five minutes prints every thread's stack
+(`faulthandler_timeout` in `pyproject.toml`), and `wheel_check.py` stops the
+suite after 20 minutes, so a hang fails with where it hung.
+
 `python -m mock_console` (from `tests/`) runs the mock Console on its own
 and prints its address, for pointing an agent at it by hand.
