@@ -73,7 +73,7 @@ jobs:
         run: |
           make install DESTDIR="$RUNNER_TEMP/stage"
           # Relocatable: the interpreter finds libpython beside it.
-          patchelf --set-rpath '$ORIGIN/../lib' "$RUNNER_TEMP/stage$PREFIX/bin/python3.15"
+          patchelf --set-rpath "\$ORIGIN/../lib" "$RUNNER_TEMP/stage$PREFIX/bin/python3.15"
       - name: Check what links libstdc++
         run: |
           root="$RUNNER_TEMP/stage$PREFIX"
